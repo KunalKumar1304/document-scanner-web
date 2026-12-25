@@ -1,0 +1,285 @@
+{
+  "schema_version": "1.1",
+  "document_type": "conceptual_evaluation_architecture",
+  "implementation_status": "planning_only_not_implemented",
+  "project": "Document Scanner App V2",
+  "phase": "Phase 3 — Classical CV Algorithm Benchmarking",
+  "step": "Step 3 — Evaluation Protocol & Harness Design",
+  "components": [
+    {
+      "id": "dataset_adapter",
+      "name": "Dataset Adapter",
+      "responsibility": "Maps dataset-specific directory layouts and annotation files into raw sample descriptors without modifying source files.",
+      "inputs": [
+        "dataset_root_path",
+        "dataset_policy_config"
+      ],
+      "outputs": [
+        "raw_sample_descriptors"
+      ],
+      "validation_requirements": [
+        "Verify dataset root exists and is readable",
+        "Exclude non-evaluation assets per dataset policy (e.g., MIDV-500 templates)",
+        "Use relative POSIX paths scoped by category/subdirectory to avoid filename collisions"
+      ],
+      "error_handling": "Record unreadable or malformed entries explicitly as raw error descriptors; never silently skip files.",
+      "dependencies": []
+    },
+    {
+      "id": "dataset_manifest",
+      "name": "Dataset Manifest",
+      "responsibility": "Constructs and validates immutable, versioned, hash-anchored evaluation manifests defining strata and exclusions.",
+      "inputs": [
+        "raw_sample_descriptors",
+        "dataset_policy_config"
+      ],
+      "outputs": [
+        "versioned_manifest",
+        "manifest_sha256",
+        "duplicate_cluster_report"
+      ],
+      "validation_requirements": [
+        "Unique deterministic sample_id per dataset",
+        "Record SHA-256 hashes for sample traceability",
+        "Detect duplicate identifiers and exact-hash duplicates",
+        "Explicitly label evaluation_stratum and exclusion_reason"
+      ],
+      "error_handling": "Abort manifest freeze on duplicate sample_id collisions or missing policy-required fields.",
+      "dependencies": [
+        "dataset_adapter"
+      ]
+    },
+    {
+      "id": "image_loader",
+      "name": "Image Loader",
+      "responsibility": "Performs read-only image decoding supporting RGB and RGBA, extracts raw dimensions, color mode, channels, and EXIF Tag 274.",
+      "inputs": [
+        "versioned_manifest"
+      ],
+      "outputs": [
+        "decoded_image_packet"
+      ],
+      "validation_requirements": [
+        "Confirm non-zero readable file and valid format decode",
+        "Validate width > 0 and height > 0",
+        "Preserve source RGB/RGBA mode without silent loss of metadata",
+        "Record exif_orientation explicitly (null if missing)"
+      ],
+      "error_handling": "Emit image_validity failure status (invalid_corrupt, zero_byte, unsupported_format, missing) without crashing batch runs.",
+      "dependencies": [
+        "dataset_manifest"
+      ]
+    },
+    {
+      "id": "annotation_normalizer",
+      "name": "Annotation Normalizer",
+      "responsibility": "Parses raw ground-truth annotations, retains original coordinates verbatim, validates numeric/polygon structure, and records coordinate-space provenance.",
+      "inputs": [
+        "versioned_manifest"
+      ],
+      "outputs": [
+        "normalized_annotation_packet"
+      ],
+      "validation_requirements": [
+        "Preserve raw_corners_original unmodified",
+        "Verify 4 points with 2 finite numeric coordinates each (reject bool/NaN/Inf)",
+        "Require exactly four distinct finite vertices; reject zero-area, self-intersecting, or non-convex quadrilaterals as INVALID_GEOMETRY",
+        "Record annotation_coordinate_space explicitly"
+      ],
+      "error_handling": "Classify invalid/missing/unresolved annotations explicitly; non-convex and self-intersecting quads are INVALID_GEOMETRY; never auto-correct or clamp.",
+      "dependencies": [
+        "dataset_manifest"
+      ]
+    },
+    {
+      "id": "coordinate_transform_manager",
+      "name": "Coordinate Transformation Manager",
+      "responsibility": "Applies deterministic EXIF orientation transforms (1, 3, 6, 8) exactly once to align images, GT corners, and predicted corners in EXIF-corrected space.",
+      "inputs": [
+        "decoded_image_packet",
+        "normalized_annotation_packet"
+      ],
+      "outputs": [
+        "normalized_evaluation_record"
+      ],
+      "validation_requirements": [
+        "Guarantee exif_applied flag prevents double correction",
+        "Transform raw_image_space annotations using exact EXIF mapping",
+        "Leave exif_corrected_space annotations unchanged",
+        "Preserve out-of-bounds coordinates without clamping",
+        "Use continuous image-boundary EXIF mappings: orientation 3 (W-x,H-y), 6 (H-y,x), 8 (y,W-x); distinguish these from discrete pixel-index transpose formulas using W-1/H-1."
+      ],
+      "error_handling": "Quarantine ambiguous_unresolved or unsupported EXIF orientations (2, 4, 5, 7) with explicit exclusion_reason.",
+      "dependencies": [
+        "image_loader",
+        "annotation_normalizer"
+      ]
+    },
+    {
+      "id": "detection_pipeline_adapter",
+      "name": "Detection Pipeline Adapter",
+      "responsibility": "Invokes a candidate classical CV document detection pipeline via a uniform contract with per-image timeout isolation and stage timing hooks.",
+      "inputs": [
+        "decoded_image_packet",
+        "coordinate_transform_manager",
+        "pipeline_config"
+      ],
+      "outputs": [
+        "raw_prediction_packet",
+        "stage_timing_events"
+      ],
+      "validation_requirements": [
+        "Accept RGB/RGBA packet cleanly (document any alpha handling in config)",
+        "Map any internal working-resolution prediction back to EXIF-corrected native image coordinates",
+        "Prevent pipeline from re-applying EXIF orientation"
+      ],
+      "error_handling": "Enforce per-image timeout using killable process isolation (terminate and replace the worker on timeout); a thread/future timeout alone is insufficient. Record TIMEOUT without aborting the benchmark run.",
+      "dependencies": [
+        "image_loader",
+        "coordinate_transform_manager"
+      ]
+    },
+    {
+      "id": "prediction_validator",
+      "name": "Prediction Validator",
+      "responsibility": "Validates predicted quadrilateral structure, numeric finiteness, geometric validity, and image-boundary status without modifying predictions.",
+      "inputs": [
+        "raw_prediction_packet",
+        "normalized_evaluation_record"
+      ],
+      "outputs": [
+        "validated_prediction_packet"
+      ],
+      "validation_requirements": [
+        "Verify presence of 4 points with 2 finite numeric coords each",
+        "Detect duplicate vertices, zero/degenerate area, and self-intersection",
+        "Flag out-of-bounds corners separately from geometry validity",
+        "Require convexity for the initial polygon-IoU benchmark contract; classify non-convex quadrilaterals as INVALID_GEOMETRY."
+      ],
+      "error_handling": "Return explicit NO_DETECTION or INVALID_GEOMETRY status while preserving raw prediction payload for diagnostics.",
+      "dependencies": [
+        "detection_pipeline_adapter"
+      ]
+    },
+    {
+      "id": "geometric_metric_engine",
+      "name": "Geometric Metric Engine",
+      "responsibility": "Computes continuous Polygon IoU, cyclic-order-invariant normalized corner errors (mean and max), and Acc@{0.75, 0.85, 0.90}.",
+      "inputs": [
+        "coordinate_transform_manager",
+        "validated_prediction_packet"
+      ],
+      "outputs": [
+        "sample_geometric_metrics"
+      ],
+      "validation_requirements": [
+        "Use continuous image-boundary coordinates for polygon intersection/union area",
+        "Evaluate all 4 cyclic shifts (plus winding reversal if needed); forbid bowtie permutations",
+        "Normalize corner distances by EXIF-corrected image diagonal sqrt(W^2 + H^2)"
+      ],
+      "error_handling": "Assign IoU = 0.0 for valid-GT detection/geometry/runtime failures; return null only when GT itself is invalid or excluded.",
+      "dependencies": [
+        "coordinate_transform_manager",
+        "prediction_validator"
+      ]
+    },
+    {
+      "id": "failure_classifier",
+      "name": "Failure Classifier",
+      "responsibility": "Assigns one canonical outcome taxonomy label per sample and determines denominator membership.",
+      "inputs": [
+        "image_loader",
+        "annotation_normalizer",
+        "detection_pipeline_adapter",
+        "prediction_validator"
+      ],
+      "outputs": [
+        "classified_outcome_record"
+      ],
+      "validation_requirements": [
+        "Use only approved taxonomy labels (SUCCESS, NO_DETECTION, INVALID_GEOMETRY, OUT_OF_BOUNDS_PREDICTION, PROCESSING_ERROR, TIMEOUT, INVALID_IMAGE, INVALID_ANNOTATION, EXCLUDED_BY_PROTOCOL)",
+        "Keep GT-side invalid/excluded records separate from prediction failures",
+        "Enforce valid-GT denominator inclusion for all prediction/runtime failures"
+      ],
+      "error_handling": "Escalate any unmapped error state as PROCESSING_ERROR with full diagnostic context.",
+      "dependencies": [
+        "image_loader",
+        "annotation_normalizer",
+        "detection_pipeline_adapter",
+        "prediction_validator"
+      ]
+    },
+    {
+      "id": "performance_measurement_engine",
+      "name": "Performance Measurement Engine",
+      "responsibility": "Records reproducible CPU-only wall-clock latency (perf_counter), warm-up exclusion, repeat measurements, stage timings, memory usage, and thread controls.",
+      "inputs": [
+        "stage_timing_events",
+        "execution_environment_config"
+      ],
+      "outputs": [
+        "sample_timing_record",
+        "performance_summary"
+      ],
+      "validation_requirements": [
+        "Use time.perf_counter() monotonic clock",
+        "Exclude warm-up iterations from reported percentiles",
+        "Record OpenCV thread count and optimization flag state",
+        "Separate disk I/O from pipeline execution latency"
+      ],
+      "error_handling": "Mark timed-out or failed stage timings explicitly without biasing successful-run percentiles silently.",
+      "dependencies": [
+        "detection_pipeline_adapter"
+      ]
+    },
+    {
+      "id": "aggregation_reporting_engine",
+      "name": "Aggregation and Reporting Engine",
+      "responsibility": "Produces per-dataset, per-stratum, and diagnostic metric summaries with denominators, failure percentages, variability, and clustered uncertainty recommendations.",
+      "inputs": [
+        "sample_geometric_metrics",
+        "classified_outcome_record",
+        "performance_summary"
+      ],
+      "outputs": [
+        "evaluation_report_bundle"
+      ],
+      "validation_requirements": [
+        "Report complete, in-bounds, and out-of-bounds strata independently for MIDV-500",
+        "Always include exact denominators alongside every metric",
+        "Avoid misleading pooled cross-domain averages",
+        "Separate primary metrics from diagnostic metrics"
+      ],
+      "error_handling": "Refuse silent comparison when manifest hashes or coordinate conventions do not match.",
+      "dependencies": [
+        "geometric_metric_engine",
+        "failure_classifier",
+        "performance_measurement_engine"
+      ]
+    },
+    {
+      "id": "experiment_metadata_manager",
+      "name": "Experiment Metadata Manager",
+      "responsibility": "Captures immutable experiment provenance records and enforces cross-experiment comparability checks.",
+      "inputs": [
+        "versioned_manifest",
+        "evaluation_report_bundle",
+        "pipeline_config",
+        "environment_profile"
+      ],
+      "outputs": [
+        "experiment_record"
+      ],
+      "validation_requirements": [
+        "Store experiment_id, manifest_sha256, pipeline params, software/hardware versions, seeds, timestamps, and artifact references",
+        "Block/flag comparisons across differing manifest_sha256, dataset_id, stratum, or preprocessing policy"
+      ],
+      "error_handling": "Mark incomplete or interrupted runs with explicit status=incomplete rather than publishing partial tables as final.",
+      "dependencies": [
+        "dataset_manifest",
+        "aggregation_reporting_engine"
+      ]
+    }
+  ],
+  "revision_note": "Aligned with approved SRS v1.4; continuous-boundary EXIF transforms; convex quadrilateral geometry contract; killable process timeout isolation."
+}

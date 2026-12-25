@@ -1,0 +1,157 @@
+{
+  "audit_timestamp_utc": "2026-12-19T08:09:38+00:00",
+  "dataset_root": "D:\\MCA\\3rd\\Projects\\Project1_CV\\Document Scanner App V2\\datasets\\acquisition\\midv500",
+  "summary": {
+    "total_json_files": 15050,
+    "valid_json_syntax": 15050,
+    "invalid_json_syntax": 0,
+    "image_annotation_json_count": 15000,
+    "category_metadata_json_count": 50,
+    "unexpected_location_json_count": 0,
+    "valid_annotations": 15000,
+    "invalid_annotations": 0,
+    "classification_counts": {
+      "VALID": 15000
+    },
+    "flag_counts": {},
+    "image_annotation_key_signatures": {
+      "quad": 15000
+    }
+  },
+  "category_metadata": {
+    "total": 50,
+    "valid": 50,
+    "invalid": 0,
+    "field_count_stats": {
+      "count": 50,
+      "min": 2.0,
+      "p01": 2.49,
+      "p05": 8.45,
+      "p25": 11.0,
+      "median": 12.0,
+      "mean": 12.68,
+      "p75": 15.75,
+      "p95": 19.55,
+      "p99": 20.51,
+      "max": 21.0
+    }
+  },
+  "matching": {
+    "valid_matched_pairs": 15000,
+    "images_without_annotation": 0,
+    "annotations_without_image": 0,
+    "duplicate_image_ids": 0,
+    "duplicate_annotation_ids": 0,
+    "ambiguous_matches": 0,
+    "template_matched_pairs": 50,
+    "templates_without_metadata": 0,
+    "metadata_without_template": 0
+  },
+  "coordinates": {
+    "bounds_definition": "0 <= x < W and 0 <= y < H",
+    "pairs_evaluated": 15000,
+    "in_bounds_annotations": 9737,
+    "in_bounds_pct": 64.91,
+    "out_of_bounds_annotations": 5263,
+    "out_of_bounds_pct": 35.09,
+    "out_of_bounds_points": 9424,
+    "x_lt_0_points": 6321,
+    "x_ge_w_points": 2875,
+    "y_lt_0_points": 45,
+    "y_ge_h_points": 378,
+    "global_min_x": -1455.0,
+    "global_max_x": 2190.0,
+    "global_min_y": -512.0,
+    "global_max_y": 2579.0
+  },
+  "geometry": {
+    "convexity_counts": {
+      "convex": 15000
+    },
+    "self_intersecting_count": 0,
+    "duplicate_vertex_count": 0,
+    "degenerate_edge_count": 0,
+    "polygon_area_px2": {
+      "count": 15000,
+      "min": 170856.5,
+      "p01": 277452.41,
+      "p05": 336359.075,
+      "p25": 461250.875,
+      "median": 541127.25,
+      "mean": 557705.241133,
+      "p75": 638958.125,
+      "p95": 815052.95,
+      "p99": 1027689.315,
+      "max": 1911980.0
+    },
+    "bbox_area_px2": {
+      "count": 15000,
+      "min": 180218.0,
+      "p01": 315249.0,
+      "p05": 410802.5,
+      "p25": 544708.5,
+      "median": 645193.5,
+      "mean": 667010.892533,
+      "p75": 752982.0,
+      "p95": 1003092.1,
+      "p99": 1347433.38,
+      "max": 2288664.0
+    },
+    "polygon_to_bbox_ratio": {
+      "count": 15000,
+      "min": 0.470965,
+      "p01": 0.534751,
+      "p05": 0.608235,
+      "p25": 0.777066,
+      "median": 0.889952,
+      "mean": 0.84665,
+      "p75": 0.934915,
+      "p95": 0.967884,
+      "p99": 0.981759,
+      "max": 0.997256
+    },
+    "polygon_to_image_area_fraction": {
+      "count": 15000,
+      "min": 0.082396,
+      "p01": 0.133802,
+      "p05": 0.16221,
+      "p25": 0.22244,
+      "median": 0.26096,
+      "mean": 0.268955,
+      "p75": 0.30814,
+      "p95": 0.393062,
+      "p99": 0.495606,
+      "max": 0.922058
+    }
+  },
+  "corner_ordering": {
+    "coordinate_convention": "image coordinates (+X right, +Y down); signed area > 0 is CW, < 0 is CCW",
+    "winding_counts": {
+      "clockwise_cw": 15000
+    },
+    "start_corner_centroid_counts": {
+      "bottom_left": 12,
+      "top_left": 14983,
+      "top_right": 5
+    },
+    "start_corner_extremum_counts": {
+      "index_0": 14993,
+      "index_3": 7
+    },
+    "categories_with_mixed_winding": 0
+  },
+  "invalid_records_by_class": {
+    "OUT_OF_BOUNDS": 5263
+  },
+  "final_assessment": {
+    "classification": "PASS WITH CAVEATS",
+    "reasons": [
+      "All 15,050 TIFF images decoded cleanly with zero failures.",
+      "All 15,050 JSON files parsed validly with zero syntax errors.",
+      "All 15,000 image-level quadrilaterals are geometrically valid (non-degenerate, non-self-intersecting, convex, no duplicate vertices).",
+      "Caveat: 5,263 / 15,000 (35.09%) frame annotations contain at least one corner projected outside image bounds [0, W) × [0, H) due to partial document visibility.",
+      "Caveat: 50 template images and 50 category metadata JSONs coexist inside images/ and ground_truth/ and must be excluded from frame-level evaluation."
+    ],
+    "licensing_status": "PENDING VERIFICATION"
+  }
+}

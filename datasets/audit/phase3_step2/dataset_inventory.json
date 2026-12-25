@@ -1,0 +1,314 @@
+{
+  "schema_version": "1.0",
+  "project": "Document Scanner App V2",
+  "phase": "Phase 3 — Classical CV Algorithm Benchmarking",
+  "step": "Step 2 — Evaluation Dataset Establishment",
+  "consolidated_timestamp_utc": "2026-12-19T08:26:00Z",
+  "source_artifacts": [
+    "datasets/audit/midv500/MIDV500_AUDIT_REPORT.md",
+    "datasets/audit/midv500/dataset_inventory.json",
+    "datasets/audit/midv500/image_integrity.json",
+    "datasets/audit/midv500/annotation_validation.json",
+    "Document Scanner App/results/dataset_audit_report.md",
+    "Document Scanner App/results/external_annotation_verification_report.md",
+    "Document Scanner App/archives/orientation_audit_summary.txt",
+    "Document Scanner App/archives/smartdoc_qa_image_analysis_report.txt",
+    "Document Scanner App/archives/smartdoc_qa_variant_audit.txt"
+  ],
+  "datasets": [
+    {
+      "dataset_id": "midv500",
+      "name": "MIDV-500",
+      "intended_role": "primary_id_card_geometric_evaluation",
+      "acquisition_status": "acquired",
+      "local_location": "datasets/acquisition/midv500",
+      "audit_status": "audited_pass_with_caveats",
+      "has_four_corner_geometric_gt": true,
+      "inclusion_recommendation": "include",
+      "counts": {
+        "categories": 50,
+        "total_files": 30600,
+        "total_bytes": 50616616781,
+        "tiff_total": 15050,
+        "tiff_decoded_ok": 15050,
+        "tiff_decode_failures": 0,
+        "frame_images": 15000,
+        "frame_annotations": 15000,
+        "template_pairs_excluded": 50,
+        "rgb_tiffs": 15038,
+        "rgba_tiffs": 12,
+        "geometrically_valid_annotations": 15000,
+        "geometrically_invalid_annotations": 0,
+        "out_of_bounds_corner_points": 9424,
+        "mp4_videos": 250,
+        "mov_videos": 250
+      },
+      "evaluation_strata": {
+        "complete_frame_population": 15000,
+        "fully_in_bounds_subset": 9737,
+        "out_of_bounds_subset": 5263
+      },
+      "annotation_properties": {
+        "top_level_key": "quad",
+        "winding_direction_image_coords": "clockwise_cw",
+        "first_corner_guaranteed_top_left": false,
+        "start_corner_centroid_counts": {
+          "top_left": 14983,
+          "bottom_left": 12,
+          "top_right": 5
+        },
+        "out_of_bounds_policy": "do_not_clamp_modify_or_discard",
+        "oob_implies_physically_clipped": false
+      },
+      "licensing": {
+        "status": "pending_verification",
+        "license_identifier": null,
+        "redistribution_allowed": false
+      },
+      "known_limitations": [
+        "5,263 frames (35.09%) have at least one corner outside [0, W) x [0, H); do not assume every OOB annotation is physically clipped without further evidence.",
+        "50 template TIFF/metadata pairs coexist with frame data and must be excluded from frame-level evaluation.",
+        "12 TIFF files use RGBA mode; loader must support both RGB and RGBA.",
+        "Frames derive from 10 short video clips per category (30 frames each), introducing intra-clip correlation.",
+        "Dataset-level licensing verification remains pending."
+      ]
+    },
+    {
+      "dataset_id": "mendeley_x3nm4cxr83_3",
+      "name": "Mendeley Document Corner (x3nm4cxr83-3)",
+      "intended_role": "primary_smartphone_geometric_evaluation",
+      "acquisition_status": "existing_legacy_archive",
+      "local_location": "Document Scanner App/archives/x3nm4cxr83-3.zip",
+      "audit_status": "prior_audit_and_step3_verification_available",
+      "has_four_corner_geometric_gt": true,
+      "inclusion_recommendation": "include_verified_subset_only",
+      "counts": {
+        "archive_members": 2896,
+        "step2_processed_images": 1094,
+        "step2_total_processed_ok": 2202,
+        "step2_unsupported_format": 694,
+        "step2_annotation_records": 1108,
+        "orientation_audit_raw_image_files": 1440,
+        "orientation_audit_raw_csv_files": 1456,
+        "orientation_audit_exact_pairs": 1439,
+        "orientation_audit_pairing_issues": 32,
+        "step3_paired_candidates": 1094,
+        "step3_unmatched_or_nonstandard": 708,
+        "step3_verified_individual": 96,
+        "step3_verified_stratum_inferred": 430,
+        "step3_quarantined_unresolved_space": 538,
+        "step3_excluded_invalid_geometry": 29,
+        "step3_excluded_visual_mismatch": 1,
+        "intra_archive_duplicate_clusters": 19,
+        "cross_archive_duplicate_clusters": 11
+      },
+      "evaluation_strata": null,
+      "annotation_properties": {
+        "csv_schemas_observed": {
+          "cols_8_no_header": 23,
+          "cols_9_no_header": 1071
+        },
+        "exif_orientation_strata": {
+          "missing_exif": 548,
+          "orientation_1": 232,
+          "orientation_3": 28,
+          "orientation_6": 269,
+          "orientation_8": 17
+        },
+        "machine_bounds_diagnostics": {
+          "both": 817,
+          "corrected_only": 243,
+          "neither": 29,
+          "raw_only": 5
+        }
+      },
+      "licensing": {
+        "status": "reported_retain_prior_verification",
+        "license_identifier": "CC BY 4.0",
+        "redistribution_allowed": null
+      },
+      "known_limitations": [
+        "EXIF orientation ambiguity leaves 538 paired candidates quarantined in unresolved coordinate space.",
+        "29 invalid geometry records and 1 visual mismatch excluded in legacy Step 3 verification.",
+        "19 intra-archive duplicate clusters and 11 cross-archive clusters (global cross-archive index truncated).",
+        "Raw file counts (1,440 images / 1,456 CSVs) differ from unique paired candidate counts (1,094); reconcile explicitly before V2 manifest freeze."
+      ]
+    },
+    {
+      "dataset_id": "smartdoc_2015_c1",
+      "name": "SmartDoc 2015 — Challenge 1",
+      "intended_role": "primary_a4_geometric_evaluation",
+      "acquisition_status": "not_confirmed",
+      "local_location": null,
+      "audit_status": "not_audited_not_acquired",
+      "has_four_corner_geometric_gt": null,
+      "inclusion_recommendation": "pending_acquisition_and_audit",
+      "counts": null,
+      "evaluation_strata": null,
+      "annotation_properties": null,
+      "licensing": {
+        "status": "reported_verified_original_release",
+        "license_identifier": "CC BY 4.0",
+        "redistribution_allowed": null
+      },
+      "known_limitations": [
+        "Local acquisition is not confirmed.",
+        "Annotation schema, image counts, decoding integrity, and coordinate bounds must be verified after acquisition before acceptance."
+      ]
+    },
+    {
+      "dataset_id": "smartdoc_qa",
+      "name": "SmartDoc-QA",
+      "intended_role": "supplementary_quality_evaluation",
+      "acquisition_status": "existing_legacy_archive",
+      "local_location": "Document Scanner App/archives/Dataset SmartDoc-QA.zip",
+      "audit_status": "prior_archive_audit_available",
+      "has_four_corner_geometric_gt": false,
+      "inclusion_recommendation": "supplementary_non_geometric_only",
+      "counts": {
+        "archive_members": 29884,
+        "processed_ok": 29873,
+        "unsupported_format": 11,
+        "images_total": 4280,
+        "images_jpg": 4270,
+        "images_tif": 10,
+        "annotation_or_metadata_files": 25590,
+        "unique_base_image_groups": 1220,
+        "multi_variant_groups": 960
+      },
+      "evaluation_strata": null,
+      "annotation_properties": null,
+      "licensing": {
+        "status": "research_use_restriction_reported",
+        "license_identifier": null,
+        "redistribution_allowed": false
+      },
+      "known_limitations": [
+        "No verified four-corner document-boundary ground truth.",
+        "Contains paired blur/defocus variants derived from 1,220 base groups.",
+        "Research-use restriction reported; no redistribution."
+      ]
+    },
+    {
+      "dataset_id": "uvdoc",
+      "name": "UVDoc",
+      "intended_role": "deferred_supplementary_evaluation",
+      "acquisition_status": "existing_legacy_archive",
+      "local_location": "Document Scanner App/archives/UVDoc_final.zip",
+      "audit_status": "prior_audit_integrity_issues_reported",
+      "has_four_corner_geometric_gt": false,
+      "inclusion_recommendation": "defer",
+      "counts": {
+        "archive_members": 182480,
+        "processed_ok": 70915,
+        "invalid_image": 46883,
+        "invalid_annotation": 24033,
+        "header_only": 23854,
+        "corrupt_member": 9072,
+        "unsupported_format": 7723
+      },
+      "evaluation_strata": null,
+      "annotation_properties": null,
+      "licensing": {
+        "status": "upstream_third_party_uncertainty",
+        "license_identifier": null,
+        "redistribution_allowed": null
+      },
+      "known_limitations": [
+        "Severe archive/member integrity issues reported (9,072 corrupt members, 46,883 invalid images, 24,033 invalid annotations).",
+        "Do not assume all samples are usable.",
+        "Upstream third-party asset licensing uncertainty."
+      ]
+    },
+    {
+      "dataset_id": "docreal",
+      "name": "DocReal",
+      "intended_role": "deferred_qualitative_evaluation",
+      "acquisition_status": "existing_legacy_archive",
+      "local_location": "Document Scanner App/archives/DocReal.zip",
+      "audit_status": "prior_archive_audit_available",
+      "has_four_corner_geometric_gt": false,
+      "inclusion_recommendation": "defer",
+      "counts": {
+        "archive_members": 251,
+        "images_total": 250,
+        "images_processed_ok": 249,
+        "skipped_pixel_limit": 1,
+        "unsupported_format": 1,
+        "annotations": 0,
+        "images_over_20mib": 8
+      },
+      "evaluation_strata": null,
+      "annotation_properties": null,
+      "licensing": {
+        "status": "unclear",
+        "license_identifier": null,
+        "redistribution_allowed": null
+      },
+      "known_limitations": [
+        "No verified four-corner geometric ground truth (0 annotations).",
+        "8 images exceed 20 MiB; 1 skipped due to pixel limit.",
+        "Image-dataset licensing unclear."
+      ]
+    },
+    {
+      "dataset_id": "docunet_original",
+      "name": "DocUNet original",
+      "intended_role": "deferred_qualitative_evaluation",
+      "acquisition_status": "existing_legacy_archive",
+      "local_location": "Document Scanner App/archives/ (archive id: original)",
+      "audit_status": "prior_archive_audit_available",
+      "has_four_corner_geometric_gt": false,
+      "inclusion_recommendation": "defer",
+      "counts": {
+        "archive_members": 130,
+        "images_total": 130,
+        "images_processed_ok": 130,
+        "annotations": 0,
+        "exif_orientation_1": 100,
+        "exif_orientation_6": 30
+      },
+      "evaluation_strata": null,
+      "annotation_properties": null,
+      "licensing": {
+        "status": "academic_non_commercial_reported",
+        "license_identifier": null,
+        "redistribution_allowed": false
+      },
+      "known_limitations": [
+        "No verified four-corner geometric ground truth (0 annotations).",
+        "30 of 130 images carry EXIF orientation 6.",
+        "Academic/non-commercial restrictions reported."
+      ]
+    },
+    {
+      "dataset_id": "dir300",
+      "name": "DIR300",
+      "intended_role": "deferred_qualitative_evaluation",
+      "acquisition_status": "existing_legacy_archives",
+      "local_location": "Document Scanner App/archives/DIR300",
+      "audit_status": "prior_archive_audit_available",
+      "has_four_corner_geometric_gt": false,
+      "inclusion_recommendation": "defer",
+      "counts": {
+        "archive_members_total": 300,
+        "part1_images_processed_ok": 150,
+        "part2_images_processed_ok": 150,
+        "annotations": 0,
+        "images_over_20mib": 1
+      },
+      "evaluation_strata": null,
+      "annotation_properties": null,
+      "licensing": {
+        "status": "academic_non_commercial_reported",
+        "license_identifier": null,
+        "redistribution_allowed": false
+      },
+      "known_limitations": [
+        "No verified four-corner geometric ground truth (0 annotations).",
+        "Split across two archives (DIR300_part1 and DIR300_part2); 1 image exceeds 20 MiB.",
+        "Academic/non-commercial restrictions reported."
+      ]
+    }
+  ]
+}
