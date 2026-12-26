@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 from starlette.types import Receive, Scope, Send
@@ -27,6 +27,7 @@ from app.core.storage import atomic_write_bytes, resolve_confined_path
 from app.models.schemas import (
     ImageDeleteResponse,
     ImageUploadResponse,
+    ImageVariant,
     SessionCreateRequest,
     SessionCreateResponse,
     SessionDeleteResponse,
@@ -329,14 +330,23 @@ async def upload_image(
             await manager.release_operation(session_id)
 
 
+_VARIANT_FILES: dict[str, tuple[str, str]] = {
+    "warped": ("warped.png", "image/png"),
+    "warped_preview": ("warped_preview.jpg", "image/jpeg"),
+    "enhanced": ("enhanced.png", "image/png"),
+    "enhanced_preview": ("enhanced_preview.jpg", "image/jpeg"),
+}
+
+
 @router.get("/{session_id}/images/{image_id}")
 async def get_image(
     session_id: UUID,
     image_id: UUID,
     request: Request,
     principal: PrincipalDep,
+    variant: Annotated[ImageVariant, Query()] = "original",
 ) -> FileResponse:
-    """Retrieve an image while holding the session op lease until send completes."""
+    """Retrieve an image or cached scan variant while holding session op lease."""
     manager: SessionManager = request.app.state.session_manager
     session = await manager.acquire_operation(
         session_id,
@@ -346,18 +356,31 @@ async def get_image(
     released = False
     try:
         image = await manager.get_image_record_locked(session, image_id)
-        file_path = resolve_confined_path(session.uploads_dir, image.filename)
+        if variant == "original":
+            file_path = resolve_confined_path(session.uploads_dir, image.filename)
+            media_type = image.media_type
+        else:
+            stored_name, media_type = _VARIANT_FILES[variant]
+            cache_dir = resolve_confined_path(session.work_dir, str(image_id))
+            file_path = resolve_confined_path(cache_dir, stored_name)
+
         if not file_path.is_file():
             raise NotFoundError(
-                message="Stored image file is missing.",
-                code="image_not_found",
+                message=(
+                    "Stored image file is missing."
+                    if variant == "original"
+                    else f"Requested image variant '{variant}' is not available."
+                ),
+                code="image_not_found"
+                if variant == "original"
+                else "variant_not_found",
             )
         # Transfer lease to _LeaseReleasingFileResponse so disconnect, send failure,
         # cancellation, or background-task failure cannot leak active_ops (F4-04).
         released = True
         return _LeaseReleasingFileResponse(
             path=file_path,
-            media_type=image.media_type,
+            media_type=media_type,
             headers={"Cache-Control": "no-store"},
             release_cb=lambda: manager.release_operation(session_id),
             detached_tasks=request.app.state.detached_thread_tasks,

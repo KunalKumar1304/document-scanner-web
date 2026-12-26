@@ -6,6 +6,11 @@ export interface ImageActionsBarProps {
   onReplaceFile: (file: File) => void
   onRemove: () => void
   onCancel?: () => void
+  onDetect?: () => void
+  onScan?: () => void
+  hasScan?: boolean
+  isDetecting?: boolean
+  isScanning?: boolean
   isReplacing?: boolean
   isRemoving?: boolean
   disabled?: boolean
@@ -15,12 +20,18 @@ export default function ImageActionsBar({
   onReplaceFile,
   onRemove,
   onCancel,
+  onDetect,
+  onScan,
+  hasScan = false,
+  isDetecting = false,
+  isScanning = false,
   isReplacing = false,
   isRemoving = false,
   disabled = false,
 }: ImageActionsBarProps) {
   const replaceInputRef = useRef<HTMLInputElement | null>(null)
-  const isBusy = disabled || isReplacing || isRemoving
+  const isBusy =
+    disabled || isReplacing || isRemoving || isDetecting || isScanning
 
   const openReplacePicker = () => {
     if (isBusy) {
@@ -87,10 +98,35 @@ export default function ImageActionsBar({
         </Button>
       </div>
 
-      <p className="text-xs text-slate-600 dark:text-slate-400">
-        Document scanning, corner detection, and processing controls are
-        scheduled for Phase 6+.
-      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        {onDetect && (
+          <Button
+            variant="secondary"
+            size="md"
+            isLoading={isDetecting}
+            loadingLabel="Detecting…"
+            disabled={isBusy && !isDetecting}
+            onClick={onDetect}
+            className="w-full sm:w-auto"
+          >
+            Detect boundary
+          </Button>
+        )}
+
+        {onScan && (
+          <Button
+            variant="primary"
+            size="md"
+            isLoading={isScanning}
+            loadingLabel="Scanning…"
+            disabled={isBusy && !isScanning}
+            onClick={onScan}
+            className="w-full sm:w-auto"
+          >
+            {hasScan ? 'Rescan document' : 'Scan document'}
+          </Button>
+        )}
+      </div>
     </div>
   )
 }

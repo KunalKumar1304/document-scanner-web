@@ -105,7 +105,10 @@ describe('ScannerWorkspace', () => {
     expect(screen.getByText('800 × 1000 px')).toBeInTheDocument()
     expect(screen.getByText('sess-123')).toBeInTheDocument()
     expect(
-      screen.getByText(/scheduled for Phase 6\+/i),
+      screen.getByRole('button', { name: /detect boundary/i }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /scan document/i }),
     ).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Remove image' }))

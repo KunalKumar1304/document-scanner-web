@@ -10,6 +10,7 @@ export interface ImagePreviewProps {
   isReplacing?: boolean
   onPreviewError: (imageId: string) => void
   overlaySlot?: ReactNode
+  variantLabel?: string
   className?: string
 }
 
@@ -19,6 +20,7 @@ export default function ImagePreview({
   isReplacing = false,
   onPreviewError,
   overlaySlot,
+  variantLabel,
   className,
 }: ImagePreviewProps) {
   const [loadedImageId, setLoadedImageId] = useState<string | null>(null)
@@ -28,7 +30,9 @@ export default function ImagePreview({
   const isLoaded = loadedImageId === image.imageId
   const hasFailed = failedImageId === image.imageId
   const dimensionsLabel = formatDimensions(image.width, image.height)
-  const altText = `Preview of uploaded document image ${image.fileName} (${dimensionsLabel}, ${image.format})`
+  const altText = variantLabel
+    ? `${variantLabel} preview of document image ${image.fileName} (${dimensionsLabel})`
+    : `Preview of uploaded document image ${image.fileName} (${dimensionsLabel}, ${image.format})`
 
   const handleLoad = () => {
     setLoadedImageId(image.imageId)
@@ -90,7 +94,7 @@ export default function ImagePreview({
                 isReplacing && 'opacity-50',
               )}
             />
-            {overlaySlot}
+            {isLoaded ? overlaySlot : null}
           </div>
         )}
 

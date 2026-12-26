@@ -108,3 +108,95 @@ export interface UploadedDocumentImage {
   sizeBytes: number
   uploadedAt: string
 }
+
+/* -------------------------------------------------------------------------
+ * Phase 6 V1 Scanning, Enhancement & Export DTOs (SRS v1.3 API-05/07/08/09/19/20)
+ * ------------------------------------------------------------------------- */
+
+export const IMAGE_VARIANTS = [
+  'original',
+  'warped',
+  'warped_preview',
+  'enhanced',
+  'enhanced_preview',
+] as const
+
+export type ImageVariant = (typeof IMAGE_VARIANTS)[number]
+
+export const ENHANCE_MODES = [
+  'original',
+  'colour',
+  'grayscale',
+  'otsu',
+] as const
+
+export type EnhanceMode = (typeof ENHANCE_MODES)[number]
+
+export const EXPORT_FORMATS = ['jpeg', 'png', 'pdf'] as const
+
+export type ExportFormat = (typeof EXPORT_FORMATS)[number]
+
+export const PDF_PAGE_SIZES = ['auto', 'a4', 'letter'] as const
+
+export type PdfPageSize = (typeof PDF_PAGE_SIZES)[number]
+
+export type CornerPoint = [number, number]
+
+export interface DetectResponse {
+  corners: CornerPoint[]
+  confidence: number
+  auto_detected: boolean
+  is_clipped: boolean
+  pipeline_id: string
+  pipeline_version: string
+  is_provisional: boolean
+  failure_reason: string | null
+}
+
+export interface ScanRequest {
+  corners?: CornerPoint[] | null
+  trim_margin_px?: number
+}
+
+export interface ScanResponse {
+  scan_id: string
+  width: number
+  height: number
+  preview_url: string
+  ordered_corners: CornerPoint[]
+  auto_detected: boolean
+}
+
+export interface EnhanceRequest {
+  mode: EnhanceMode
+  brightness?: number
+  contrast?: number
+  sharpen?: number
+}
+
+export interface EnhanceResponse {
+  scan_id: string
+  preview_url: string
+  applied_params: {
+    mode: EnhanceMode
+    brightness: number
+    contrast: number
+    sharpen: number
+  }
+}
+
+export interface ExportRequest {
+  image_id: string
+  format: ExportFormat
+  quality?: number
+  pdf_page_size?: PdfPageSize
+  filename?: string | null
+}
+
+export interface ExportResponse {
+  export_id: string
+  download_url: string
+  filename: string
+  format: ExportFormat
+  size_bytes: number
+}

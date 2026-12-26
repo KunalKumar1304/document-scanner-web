@@ -152,6 +152,14 @@ class Settings(BaseSettings):
     )  # 40 MP strict cap
     allowed_image_formats: tuple[str, ...] = ("JPEG", "PNG", "WEBP")
 
+    # Bounded V1 Classical CV processing limits (Phase 6, ARCH-03, F28, F30, F72)
+    detection_working_max_dim: int = Field(default=1024, ge=128, le=4096)
+    preview_max_dim: int = Field(default=1600, ge=256, le=4096)
+    preview_jpeg_quality: int = Field(default=85, ge=10, le=100)
+    default_jpeg_quality: int = Field(default=90, ge=10, le=100)
+    max_warp_pixels: int = Field(default=40_000_000, ge=100, le=200_000_000)
+    max_warp_dimension: int = Field(default=12000, ge=2, le=50000)
+
     # Concurrency, rate limits & subprocess limits (SEC-05..08, F4-06, F4-09)
     max_concurrent_requests: int = Field(default=32, ge=1, le=1000)
     rate_limit_requests: int = Field(default=120, ge=1, le=100000)

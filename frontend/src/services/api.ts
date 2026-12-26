@@ -2,11 +2,19 @@ import type {
   ApiErrorEnvelope,
   CapabilityState,
   CapabilityStatus,
+  DetectResponse,
+  EnhanceRequest,
+  EnhanceResponse,
+  ExportRequest,
+  ExportResponse,
   HealthResponse,
   ImageDeleteResponse,
   ImageUploadResponse,
+  ImageVariant,
   ReadinessCheckResult,
   ReadinessResponse,
+  ScanRequest,
+  ScanResponse,
   SessionCreateRequest,
   SessionCreateResponse,
   SessionDeleteResponse,
@@ -24,6 +32,7 @@ const API_V1_PREFIX = `${API_BASE_URL}/api/v1`
 
 export const DEFAULT_TIMEOUT_MS = 15_000
 export const UPLOAD_TIMEOUT_MS = 45_000
+export const SCAN_TIMEOUT_MS = 45_000
 export const CSRF_COOKIE_NAME = 'scanner_csrf'
 export const CSRF_HEADER_NAME = 'X-CSRF-Token'
 export const REQUEST_ID_HEADER_NAME = 'X-Request-ID'
@@ -589,4 +598,189 @@ export async function deleteImage(
   }
 
   return parsed.data as unknown as ImageDeleteResponse
+}
+
+/* -------------------------------------------------------------------------
+ * Phase 6 V1 Scanning, Enhancement & Export API helpers
+ * ------------------------------------------------------------------------- */
+
+/**
+ * Build a URL-encoded image variant retrieval URL (`GET .../images/{iid}?variant=`,
+ * SRS v1.3 `API-05`). Preserves `buildImageUrl()` for `original`.
+ */
+export function buildVariantImageUrl(
+  sessionId: string,
+  imageId: string,
+  variant: ImageVariant,
+): string {
+  const base = buildImageUrl(sessionId, imageId)
+  if (variant === 'original') {
+    return base
+  }
+  return `${base}?variant=${encodeURIComponent(variant)}`
+}
+
+/** Run provisional classical V1 boundary detection (`POST .../detect`, `API-07`). */
+export async function detectDocument(
+  sessionId: string,
+  imageId: string,
+  signal?: AbortSignal,
+): Promise<DetectResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const encodedImageId = encodePathId(imageId, 'Image ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/images/${encodedImageId}/detect`,
+    { method: 'POST', signal, timeoutMs: SCAN_TIMEOUT_MS },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (
+    !parsed.ok ||
+    !isPlainObject(parsed.data) ||
+    !Array.isArray(parsed.data.corners) ||
+    typeof parsed.data.auto_detected !== 'boolean'
+  ) {
+    throw new ApiClientError({
+      message: 'Backend detection response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data as unknown as DetectResponse
+}
+
+/** Warp full-res original via 4-point homography (`POST .../scan`, `API-08`). */
+export async function scanDocument(
+  sessionId: string,
+  imageId: string,
+  body?: ScanRequest,
+  signal?: AbortSignal,
+): Promise<ScanResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const encodedImageId = encodePathId(imageId, 'Image ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/images/${encodedImageId}/scan`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body ?? {}),
+      signal,
+      timeoutMs: SCAN_TIMEOUT_MS,
+    },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (
+    !parsed.ok ||
+    !isPlainObject(parsed.data) ||
+    typeof parsed.data.scan_id !== 'string' ||
+    typeof parsed.data.preview_url !== 'string'
+  ) {
+    throw new ApiClientError({
+      message: 'Backend scan response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data as unknown as ScanResponse
+}
+
+/** Apply basic V1 enhancement to cached warped scan (`POST .../enhance`, `API-09`). */
+export async function enhanceDocument(
+  sessionId: string,
+  imageId: string,
+  body: EnhanceRequest,
+  signal?: AbortSignal,
+): Promise<EnhanceResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const encodedImageId = encodePathId(imageId, 'Image ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/images/${encodedImageId}/enhance`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+      timeoutMs: SCAN_TIMEOUT_MS,
+    },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (
+    !parsed.ok ||
+    !isPlainObject(parsed.data) ||
+    typeof parsed.data.scan_id !== 'string' ||
+    typeof parsed.data.preview_url !== 'string'
+  ) {
+    throw new ApiClientError({
+      message: 'Backend enhancement response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data as unknown as EnhanceResponse
+}
+
+/** Generate a single-page JPEG, PNG, or PDF export (`POST .../export`, `API-19`). */
+export async function exportDocument(
+  sessionId: string,
+  body: ExportRequest,
+  signal?: AbortSignal,
+): Promise<ExportResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/export`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+      timeoutMs: SCAN_TIMEOUT_MS,
+    },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (
+    !parsed.ok ||
+    !isPlainObject(parsed.data) ||
+    typeof parsed.data.export_id !== 'string' ||
+    typeof parsed.data.download_url !== 'string'
+  ) {
+    throw new ApiClientError({
+      message: 'Backend export response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data as unknown as ExportResponse
+}
+
+/** Build a URL-encoded export download URL (`GET .../exports/{eid}`, `API-20`). */
+export function buildExportDownloadUrl(
+  sessionId: string,
+  exportId: string,
+): string {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const encodedExportId = encodePathId(exportId, 'Export ID')
+  return `${API_V1_PREFIX}/sessions/${encodedSessionId}/exports/${encodedExportId}`
 }

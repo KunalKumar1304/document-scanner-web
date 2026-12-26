@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useSession } from '../../contexts/SessionContext'
+import { useDocumentScanner } from '../../hooks/useDocumentScanner'
 import { useDocumentUpload } from '../../hooks/useDocumentUpload'
 import DropZone from '../upload/DropZone'
 import Alert from '../ui/Alert'
@@ -7,8 +8,10 @@ import Button from '../ui/Button'
 import Card from '../ui/Card'
 import Spinner from '../ui/Spinner'
 import StatusBadge, { type StatusBadgeTone } from '../ui/StatusBadge'
+import DetectionOverlay from './DetectionOverlay'
 import ImageActionsBar from './ImageActionsBar'
 import ImagePreview from './ImagePreview'
+import ScanControlsPanel from './ScanControlsPanel'
 
 function getSessionBadge(status: ReturnType<typeof useSession>['status']): {
   tone: StatusBadgeTone
@@ -66,15 +69,46 @@ function ScannerWorkspaceContent({
     handlePreviewLoadError,
   } = useDocumentUpload()
 
+  const scanner = useDocumentScanner(activeImage)
+
   const isUploading = phase === 'uploading'
   const isReplacing = phase === 'replacing'
   const isRemoving = phase === 'removing'
-  const isBusy = phase !== 'idle'
+  const isBusy = phase !== 'idle' || scanner.isBusy
   const sessionBadge = getSessionBadge(session.status)
   const expiryLabel = formatExpiry(session.expiresAt)
 
-  const handleStartNewSession = () => {
+  const activeError = error ?? scanner.error
+  const clearActiveError = () => {
     clearError()
+    scanner.clearError()
+  }
+
+  const displayImage =
+    activeImage && scanner.activePreviewUrl && scanner.scan
+      ? {
+          ...activeImage,
+          previewUrl: scanner.activePreviewUrl,
+          width: scanner.scan.width,
+          height: scanner.scan.height,
+        }
+      : activeImage
+  const previewVariantLabel =
+    scanner.previewMode === 'enhanced'
+      ? 'Enhanced scan'
+      : scanner.previewMode === 'warped'
+        ? 'Warped scan'
+        : undefined
+  const displayLocalPreviewUrl =
+    scanner.activePreviewUrl !== null ? null : localPreviewUrl
+  const showOverlay =
+    Boolean(activeImage) &&
+    scanner.previewMode === 'original' &&
+    scanner.detection !== null
+
+  const handleStartNewSession = () => {
+    scanner.reset()
+    clearActiveError()
     onStartNewSession()
   }
 
@@ -127,26 +161,43 @@ function ScannerWorkspaceContent({
             />
           )}
 
-          {activeImage && (
+          {activeImage && displayImage && (
             <>
-              {error && (
+              {activeError && (
                 <Alert
                   tone="error"
-                  title={error.title}
-                  message={error.message}
-                  recoveryHint={error.recoveryHint}
-                  correlationId={error.correlationId}
+                  title={activeError.title}
+                  message={activeError.message}
+                  recoveryHint={activeError.recoveryHint}
+                  correlationId={activeError.correlationId}
                   actionLabel={
-                    error.actionType === 'new_session'
+                    activeError.actionType === 'new_session'
                       ? 'Start new session'
                       : undefined
                   }
                   onAction={
-                    error.actionType === 'new_session'
+                    activeError.actionType === 'new_session'
                       ? handleStartNewSession
                       : undefined
                   }
-                  onDismiss={clearError}
+                  onDismiss={clearActiveError}
+                />
+              )}
+
+              {scanner.statusMessage && !activeError && (
+                <div
+                  role="status"
+                  className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-medium text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200"
+                >
+                  {scanner.statusMessage}
+                </div>
+              )}
+
+              {scanner.detection && !scanner.detection.auto_detected && (
+                <Alert
+                  tone="warning"
+                  title="Automatic boundary uncertain"
+                  message="No strong document boundary was detected. A safe fallback boundary has been placed so you can still scan the page."
                 />
               )}
 
@@ -159,10 +210,20 @@ function ScannerWorkspaceContent({
               )}
 
               <ImagePreview
-                image={activeImage}
-                localPreviewUrl={localPreviewUrl}
+                image={displayImage}
+                localPreviewUrl={displayLocalPreviewUrl}
                 isReplacing={isReplacing}
                 onPreviewError={handlePreviewLoadError}
+                variantLabel={previewVariantLabel}
+                overlaySlot={
+                  showOverlay && scanner.detection ? (
+                    <DetectionOverlay
+                      detection={scanner.detection}
+                      imageWidth={activeImage.width}
+                      imageHeight={activeImage.height}
+                    />
+                  ) : undefined
+                }
               />
 
               <ImageActionsBar
@@ -172,9 +233,19 @@ function ScannerWorkspaceContent({
                 onRemove={() => {
                   void remove()
                 }}
+                onDetect={() => {
+                  void scanner.detect()
+                }}
+                onScan={() => {
+                  void scanner.runScan()
+                }}
                 onCancel={cancel}
+                hasScan={scanner.scan !== null}
+                isDetecting={scanner.phase === 'detecting'}
+                isScanning={scanner.phase === 'scanning'}
                 isReplacing={isReplacing}
                 isRemoving={isRemoving}
+                disabled={scanner.isBusy && scanner.phase !== 'detecting' && scanner.phase !== 'scanning'}
               />
             </>
           )}
@@ -195,6 +266,27 @@ function ScannerWorkspaceContent({
           aria-label="Session and workspace information"
           className="space-y-4"
         >
+          {activeImage && (
+            <ScanControlsPanel
+              key={activeImage.imageId}
+              sessionId={activeImage.sessionId}
+              phase={scanner.phase}
+              isBusy={isBusy}
+              detection={scanner.detection}
+              scan={scanner.scan}
+              enhancement={scanner.enhancement}
+              lastExport={scanner.lastExport}
+              previewMode={scanner.previewMode}
+              onPreviewModeChange={scanner.setPreviewMode}
+              onApplyEnhancement={(req) => {
+                void scanner.applyEnhancement(req)
+              }}
+              onExport={(opts) => {
+                void scanner.runExport(opts)
+              }}
+            />
+          )}
+
           <Card>
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">

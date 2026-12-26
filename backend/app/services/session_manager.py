@@ -38,6 +38,20 @@ SessionState = Literal["active", "closing"]
 
 
 @dataclass
+class StoredExportRecord:
+    """Metadata for a generated downloadable export artifact inside a session."""
+
+    export_id: UUID
+    image_id: UUID
+    stored_filename: str
+    download_filename: str
+    media_type: str
+    format: str
+    size_bytes: int
+    created_at: datetime
+
+
+@dataclass
 class StoredImageRecord:
     """Metadata for a validated uploaded image stored inside a session."""
 
@@ -49,6 +63,12 @@ class StoredImageRecord:
     media_type: str
     size_bytes: int
     created_at: datetime
+    scan_id: UUID | None = None
+    warped_width: int | None = None
+    warped_height: int | None = None
+    auto_detected: bool | None = None
+    has_warped: bool = False
+    has_enhanced: bool = False
 
 
 @dataclass
@@ -72,6 +92,7 @@ class SessionRecord:
     active_ops: int = 0
     ops_drained: asyncio.Event = field(default_factory=asyncio.Event)
     images: dict[UUID, StoredImageRecord] = field(default_factory=dict)
+    exports: dict[UUID, StoredExportRecord] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.active_ops == 0:
@@ -571,6 +592,75 @@ class SessionManager:
         image = await self.get_image_record_locked(record, image_id)
         return record, image
 
+    async def update_image_scan_state(
+        self,
+        session: SessionRecord,
+        image_id: UUID,
+        *,
+        scan_id: UUID | None = None,
+        warped_width: int | None = None,
+        warped_height: int | None = None,
+        auto_detected: bool | None = None,
+        has_warped: bool | None = None,
+        has_enhanced: bool | None = None,
+    ) -> StoredImageRecord:
+        """Atomically update cached scan/enhancement metadata for an image."""
+        async with self._lock:
+            image = session.images.get(image_id)
+            if image is None:
+                raise NotFoundError(
+                    message="Image not found in session.",
+                    code="image_not_found",
+                )
+            if scan_id is not None:
+                image.scan_id = scan_id
+            if warped_width is not None:
+                image.warped_width = warped_width
+            if warped_height is not None:
+                image.warped_height = warped_height
+            if auto_detected is not None:
+                image.auto_detected = auto_detected
+            if has_warped is not None:
+                image.has_warped = has_warped
+            if has_enhanced is not None:
+                image.has_enhanced = has_enhanced
+            session.touch()
+            return image
+
+    async def register_export(
+        self,
+        session: SessionRecord,
+        export_record: StoredExportRecord,
+    ) -> None:
+        """Track a newly created export artifact inside the active session."""
+        async with self._lock:
+            if session.session_id not in self._sessions:
+                raise NotFoundError(
+                    message="Session not found.",
+                    code="session_not_found",
+                )
+            session.exports[export_record.export_id] = export_record
+            session.touch()
+
+    async def get_export_record_locked(
+        self,
+        session: SessionRecord,
+        export_id: UUID,
+    ) -> StoredExportRecord:
+        if export_id.version != 4:
+            raise UnprocessableEntityError(
+                message="Export identifier must be a valid UUIDv4.",
+                code="invalid_export_id",
+            )
+        async with self._lock:
+            export_rec = session.exports.get(export_id)
+        if export_rec is None:
+            raise NotFoundError(
+                message="Export not found in session.",
+                code="export_not_found",
+            )
+        return export_rec
+
     async def delete_image(
         self,
         session_id: UUID,
@@ -586,10 +676,26 @@ class SessionManager:
         ) as record:
             image = await self.get_image_record_locked(record, image_id)
             file_path = resolve_confined_path(record.uploads_dir, image.filename)
+            cache_dir = resolve_confined_path(record.work_dir, str(image_id))
+            bound_exports: list[Path] = []
             async with self._lock:
                 record.images.pop(image_id, None)
+                to_remove = [
+                    eid
+                    for eid, exp in record.exports.items()
+                    if exp.image_id == image_id
+                ]
+                for eid in to_remove:
+                    exp = record.exports.pop(eid)
+                    bound_exports.append(
+                        resolve_confined_path(record.exports_dir, exp.stored_filename)
+                    )
                 record.touch()
             file_path.unlink(missing_ok=True)
+            for exp_path in bound_exports:
+                exp_path.unlink(missing_ok=True)
+            if cache_dir.exists():
+                await asyncio.to_thread(remove_tree_safe, record.work_dir, cache_dir)
 
     async def reap_expired(self) -> int:
         """Purge expired sessions with zero active operations."""

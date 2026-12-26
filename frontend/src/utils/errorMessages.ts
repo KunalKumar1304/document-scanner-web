@@ -293,6 +293,48 @@ const ERROR_CODE_MAP: Record<string, CodeMapping> = {
     retryable: true,
     actionType: 'retry',
   },
+  invalid_quad: {
+    title: 'Invalid Document Corners',
+    message: 'The detected or supplied document corners do not form a valid quadrilateral.',
+    recoveryHint: 'Run detection again or replace the image with a clearer capture.',
+    retryable: true,
+    actionType: 'retry',
+  },
+  singular_homography: {
+    title: 'Perspective Transform Failed',
+    message: 'The document boundary could not be rectified into a flat page.',
+    recoveryHint: 'Try a less extreme camera angle or upload a clearer image.',
+    retryable: false,
+    actionType: 'choose_file',
+  },
+  degenerate_output_dimensions: {
+    title: 'Invalid Scan Dimensions',
+    message: 'The computed scan dimensions are too small to process.',
+    recoveryHint: 'Replace the image with a higher-resolution capture.',
+    retryable: false,
+    actionType: 'choose_file',
+  },
+  scan_required: {
+    title: 'Scan Required First',
+    message: 'The document must be scanned before applying enhancements or exporting.',
+    recoveryHint: 'Select Scan document first, then adjust enhancements or export.',
+    retryable: true,
+    actionType: 'retry',
+  },
+  variant_not_found: {
+    title: 'Preview Unavailable',
+    message: 'The requested processed preview is no longer available.',
+    recoveryHint: 'Run Scan document again to regenerate the preview.',
+    retryable: true,
+    actionType: 'retry',
+  },
+  export_not_found: {
+    title: 'Export Not Found',
+    message: 'The generated export file could not be found in this session.',
+    recoveryHint: 'Generate the export again to download a fresh copy.',
+    retryable: true,
+    actionType: 'retry',
+  },
 }
 
 function mapByStatus(status: number | null): CodeMapping {

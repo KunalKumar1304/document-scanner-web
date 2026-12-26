@@ -74,10 +74,30 @@ describe('ImagePreview', () => {
     expect(screen.getByText('1200 × 1600 px')).toBeInTheDocument()
     expect(screen.getByText('PNG')).toBeInTheDocument()
     expect(screen.getByText('2.0 KB')).toBeInTheDocument()
+    // L-S3-01: overlaySlot remains hidden while image is still loading.
+    expect(screen.queryByTestId('future-overlay')).not.toBeInTheDocument()
+    fireEvent.load(screen.getByRole('img'))
     expect(screen.getByTestId('future-overlay')).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent(
       'Uploading replacement… current image stays active.',
     )
+  })
+
+  it('updates alt text with accurate variant label and dimensions (L-S4-01)', () => {
+    render(
+      <ImagePreview
+        image={{ ...SAMPLE_IMAGE, width: 680, height: 939 }}
+        localPreviewUrl={null}
+        variantLabel="Enhanced scan"
+        onPreviewError={vi.fn()}
+      />,
+    )
+
+    expect(
+      screen.getByRole('img', {
+        name: 'Enhanced scan preview of document image receipt.png (680 × 939 px)',
+      }),
+    ).toBeInTheDocument()
   })
 
   it('renders a non-alert placeholder on load error and delegates alert ownership upward', () => {

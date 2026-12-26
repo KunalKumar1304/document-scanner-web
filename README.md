@@ -1,10 +1,10 @@
-# Document Scanner App V2
+﻿# Document Scanner App V2
 
 A web-based document scanner project built with **React, TypeScript, FastAPI, and Python**, with a focus on secure document handling, modular architecture, classical computer vision, and a structured AI/ML evaluation workflow.
 
 > **Project status:** Active development  
-> **Current milestone:** Phase 5 completed; Phase 4 backend foundation remains partially complete.  
-> **Requirements baseline:** Approved SRS v1.3.
+> **Current milestone:** **Phase 6 â€” Software Integration: COMPLETED** (`26 December 2026`, verdict: `PASS WITH MINOR FINDINGS`)
+> **Requirements baseline:** Approved SRS v1.3 (`BLK-P6-01` production detector gate remains open; see [Detector Governance](#detector-governance-blk-p6-01)).
 
 ---
 
@@ -14,7 +14,7 @@ Document Scanner App V2 is a ground-up development of a modern document-scanning
 
 The project is designed around a modular frontend/backend architecture, with separate responsibilities for document upload, session management, image handling, processing, evaluation, and future AI/ML capabilities.
 
-The current implementation establishes the frontend experience, backend infrastructure, security foundations, and evaluation framework. The complete document-detection and image-processing pipeline remains under development.
+The current implementation completes the **Phase 6 V1 core document-scanning workflow** across the React frontend, FastAPI backend, classical computer-vision pipeline, and evaluation adapter. The production detector remains provisional and unlocked pending cleared real-dataset evaluation evidence (`BLK-P6-01`).
 
 ## Technology Stack
 
@@ -47,39 +47,39 @@ The current implementation establishes the frontend experience, backend infrastr
 
 ### Frontend
 
-The completed frontend foundation includes:
+The completed frontend (Phases 5 and 6) includes:
 
 - Responsive application shell and navigation.
-- Document image upload interface.
-- Drag-and-drop upload interaction.
-- Image preview and metadata display.
-- Session lifecycle management.
-- Image removal.
-- Upload validation and error handling.
-- Backend health-status integration.
-- System diagnostics interface.
+- Document image upload interface with drag-and-drop interaction.
+- Image preview and metadata display with accurate variant alternative text.
+- Automatic document boundary detection trigger and responsive SVG quadrilateral overlay (solid vs. fallback styling, numbered corner markers).
+- Full-resolution scan and non-destructive rescan controls.
+- Basic V1 enhancement mode controls (`Original`, `Colour`, `Grayscale`, `Otsu`) with bounded `Brightness`, `Contrast`, and `Sharpening` sliders and local `Reset`.
+- Preview variant switcher (`Original`, `Warped`, `Enhanced`).
+- Single-page `JPEG`, `PNG`, and `PDF` export and download controls.
+- Session lifecycle management and image removal.
+- Upload validation, duplicate-request guards, stale-result prevention, and error handling.
+- Backend health-status integration and system diagnostics interface.
 - Light and dark themes.
 - Accessible interaction patterns and keyboard navigation.
 
 ### Backend
 
-The FastAPI backend provides an initial modular-monolith architecture.
+The FastAPI backend uses a modular-monolith architecture.
 
-Implemented infrastructure includes:
+Implemented infrastructure and V1 scanning capabilities include:
 
 - Application factory and lifecycle management.
 - Centralized API routing.
-- Health and readiness endpoints.
-- Session creation and deletion.
-- Image upload, retrieval, and deletion.
-- Upload validation and file-size restrictions.
-- Session isolation and ownership controls.
-- Background job management.
-- Job status and cancellation endpoints.
-- Structured error handling and logging.
-- Security middleware and CORS configuration.
-- Temporary file storage and cleanup.
-- Subprocess execution safeguards.
+- Health and readiness endpoints (`GET /api/v1/ready` returns `200 ready` with `opencv-python-headless` and `numpy` installed in `backend/.venv`).
+- Session creation and deletion with isolated temporary storage, ownership controls, and cleanup.
+- Image upload, variant retrieval, and deletion with validation and file-size restrictions.
+- Pluggable classical CV detection architecture (`BaseDocumentDetector`) with a **provisional** V1 baseline (`provisional_classical_seg_contour_v1`, `0.1.0-provisional`, `is_provisional=True`).
+- Full-resolution `float64` four-point homography perspective correction (Hartley-normalized stability check) and non-destructive rescanning.
+- Basic V1 image enhancement (`Original`, `Colour`, `Grayscale`, `Otsu`, `Brightness`, `Contrast`, `Sharpening`).
+- Single-page `JPEG`, `PNG`, and `PDF` export with EXIF/metadata stripping and filename sanitization.
+- Background job management, status, and cancellation endpoints.
+- Structured error handling, logging, security middleware, CORS configuration, and subprocess execution safeguards.
 
 ### Evaluation Infrastructure
 
@@ -89,7 +89,7 @@ A dedicated evaluation framework has been established, including:
 - Dataset adapters.
 - Geometry validation utilities.
 - Intersection-over-Union and corner-error metrics.
-- Evaluation pipelines.
+- Evaluation pipelines and `BackendDetectorProvider` adapter (`evaluation/pipelines/backend_adapter.py`) with EXIF transpose and D4 RGBA handling.
 - Benchmark sampling utilities.
 - Reporting infrastructure.
 - Dataset inventory and licensing evidence.
@@ -104,57 +104,58 @@ The project follows a modular architecture:
 
 ```text
 Document Scanner App V2/
-│
-├── backend/
-│   ├── app/
-│   │   ├── api/
-│   │   ├── classification/
-│   │   ├── core/
-│   │   ├── detection/
-│   │   ├── enhancement/
-│   │   ├── export/
-│   │   ├── models/
-│   │   ├── ocr/
-│   │   ├── processing/
-│   │   ├── quality/
-│   │   ├── scanner/
-│   │   └── services/
-│   └── tests/
-│
-├── frontend/
-│   ├── public/
-│   └── src/
-│       ├── components/
-│       ├── contexts/
-│       ├── hooks/
-│       ├── pages/
-│       ├── services/
-│       ├── test/
-│       ├── types/
-│       └── utils/
-│
-├── evaluation/
-│   ├── adapters/
-│   ├── benchmarks/
-│   ├── contracts/
-│   ├── geometry/
-│   ├── metrics/
-│   ├── pipelines/
-│   ├── reporting/
-│   ├── taxonomy/
-│   └── tests/
-│
-├── datasets/
-│   └── audit/
-│
-├── Documentation/
-│   ├── Phase3/
-│   ├── Phase4/
-│   ├── Phase5/
-│   └── Document_Scanner_App_V2_SRS_v1.3.docx
-│
-└── scripts/
-    └── benchmark/
+â”‚
+â”œâ”€â”€ backend/
+â”‚   â”œâ”€â”€ app/
+â”‚   â”‚   â”œâ”€â”€ api/
+â”‚   â”‚   â”œâ”€â”€ classification/
+â”‚   â”‚   â”œâ”€â”€ core/
+â”‚   â”‚   â”œâ”€â”€ detection/
+â”‚   â”‚   â”œâ”€â”€ enhancement/
+â”‚   â”‚   â”œâ”€â”€ export/
+â”‚   â”‚   â”œâ”€â”€ models/
+â”‚   â”‚   â”œâ”€â”€ ocr/
+â”‚   â”‚   â”œâ”€â”€ processing/
+â”‚   â”‚   â”œâ”€â”€ quality/
+â”‚   â”‚   â”œâ”€â”€ scanner/
+â”‚   â”‚   â””â”€â”€ services/
+â”‚   â””â”€â”€ tests/
+â”‚
+â”œâ”€â”€ frontend/
+â”‚   â”œâ”€â”€ public/
+â”‚   â””â”€â”€ src/
+â”‚       â”œâ”€â”€ components/
+â”‚       â”œâ”€â”€ contexts/
+â”‚       â”œâ”€â”€ hooks/
+â”‚       â”œâ”€â”€ pages/
+â”‚       â”œâ”€â”€ services/
+â”‚       â”œâ”€â”€ test/
+â”‚       â”œâ”€â”€ types/
+â”‚       â””â”€â”€ utils/
+â”‚
+â”œâ”€â”€ evaluation/
+â”‚   â”œâ”€â”€ adapters/
+â”‚   â”œâ”€â”€ benchmarks/
+â”‚   â”œâ”€â”€ contracts/
+â”‚   â”œâ”€â”€ geometry/
+â”‚   â”œâ”€â”€ metrics/
+â”‚   â”œâ”€â”€ pipelines/
+â”‚   â”œâ”€â”€ reporting/
+â”‚   â”œâ”€â”€ taxonomy/
+â”‚   â””â”€â”€ tests/
+â”‚
+â”œâ”€â”€ datasets/
+â”‚   â””â”€â”€ audit/
+â”‚
+â”œâ”€â”€ Documentation/
+â”‚   â”œâ”€â”€ Phase3/
+â”‚   â”œâ”€â”€ Phase4/
+â”‚   â”œâ”€â”€ Phase5/
+â”‚   â”œâ”€â”€ Phase6/
+â”‚   â””â”€â”€ Document_Scanner_App_V2_SRS_v1.3.docx
+â”‚
+â””â”€â”€ scripts/
+    â””â”€â”€ benchmark/
 ```
 
 ---
@@ -226,7 +227,7 @@ Vite will display the local frontend address in the terminal.
 
 ## API Endpoints
 
-The implemented backend foundation currently includes the following endpoint groups:
+The implemented backend currently includes the following endpoint groups:
 
 | Endpoint | Purpose |
 |---|---|
@@ -234,14 +235,63 @@ The implemented backend foundation currently includes the following endpoint gro
 | `GET /api/v1/health` | Application liveness |
 | `GET /api/v1/ready` | Operational readiness checks |
 | `POST /api/v1/sessions` | Create a session |
-| `DELETE /api/v1/sessions/{session_id}` | Delete a session |
+| `DELETE /api/v1/sessions/{session_id}` | Delete a session and clean up artifacts |
 | `POST /api/v1/sessions/{session_id}/images` | Upload an image |
-| `GET /api/v1/sessions/{session_id}/images/{image_id}` | Retrieve an image |
-| `DELETE /api/v1/sessions/{session_id}/images/{image_id}` | Delete an image |
+| `GET /api/v1/sessions/{session_id}/images/{image_id}` | Retrieve original image or `?variant=warped\|warped_preview\|enhanced\|enhanced_preview` |
+| `DELETE /api/v1/sessions/{session_id}/images/{image_id}` | Delete an image, its cache, and bound exports |
+| `POST /api/v1/sessions/{session_id}/images/{image_id}/detect` | Run provisional classical V1 boundary detection (`API-07`) |
+| `POST /api/v1/sessions/{session_id}/images/{image_id}/scan` | Full-resolution four-point perspective warp / rescan (`API-08`) |
+| `POST /api/v1/sessions/{session_id}/images/{image_id}/enhance` | Apply basic V1 enhancement to cached scan (`API-09`) |
+| `POST /api/v1/sessions/{session_id}/export` | Generate single-page `JPEG`, `PNG`, or `PDF` export (`API-19`) |
+| `GET /api/v1/sessions/{session_id}/exports/{export_id}` | Download generated export artifact (`API-20`) |
 | Session job endpoints | Retrieve job status and cancel jobs |
 | Operator job endpoints | Retrieve and cancel authorized jobs |
 
-**Important:** Document detection, perspective correction, enhancement, OCR, and other advanced processing endpoints are not yet implemented.
+**Note:** OCR, deep-learning models, batch/multi-page processing, quality assessment, classification, and Phase 7 features are not implemented.
+
+---
+
+## Phase 6 Closure & Verification Results
+
+**Phase 6 â€” Software Integration: COMPLETED** (`26 December 2026`, final verdict: **`PASS WITH MINOR FINDINGS`**)
+
+All six outstanding Low-severity findings from the Phase 6 reviews (`L-S2-01`â€“`L-S2-04`, `L-S3-01`, `L-S4-01`) were corrected and independently verified.
+
+Completed Phase 6 work covers:
+- Classical computer-vision backend integration (`opencv-python-headless==5.0.0.93`, `numpy==2.2.6`).
+- REST API integration (`API-05` variants, `API-07`, `API-08`, `API-09`, `API-19`, `API-20`).
+- Frontend scanning workflow integration (`useDocumentScanner`, `DetectionOverlay`, `ScanControlsPanel`).
+- Basic V1 image enhancement and preview workflow (`Original`, `Warped`, `Enhanced`).
+- Single-page `JPEG`, `PNG`, and `PDF` export and download with EXIF/metadata stripping.
+- End-to-end integration verification (including EXIF orientation, 12 MP full-res warp, 5Ã— rescan determinism, and session cleanup).
+
+### Final Verification Summary
+
+| Verification | Result |
+|---|---|
+| Backend Pytest | 117 passed, 1 pre-existing warning |
+| Backend Ruff | Passed |
+| Frontend TypeScript | Passed |
+| Frontend ESLint | Passed |
+| Frontend Vitest | 82/82 passed |
+| Frontend production build | Passed |
+| Live Uvicorn E2E | Passed |
+| Evaluation suite | 71/74 passed |
+
+> **Evaluation suite note:** The three evaluation suite failures (`test_stage4_adapters`, `test_stage5_pipelines`, and `test_cli_synthetic_dry_run_and_d7_gate`) are caused exclusively by missing gitignored `evaluation/tests/fixtures/midv500` fixtures in this repository clone. The evaluation suite is **not** claimed to be fully passing.
+
+Full closure evidence: [Documentation/Phase6/PHASE6_CLOSURE_REPORT.md](Documentation/Phase6/PHASE6_CLOSURE_REPORT.md)
+
+### Detector Governance (`BLK-P6-01`)
+
+> **Important:** Phase 6 software integration completion does **not** constitute production detector approval.
+
+- **Blocker:** `BLK-P6-01` (**OPEN**)
+- **Active detector:** `provisional_classical_seg_contour_v1`
+- **Version:** `0.1.0-provisional`
+- **Status:** `is_provisional=True` (production detector remains **unlocked**)
+- **Dataset licensing:** MIDV-500 licensing remains **UNVERIFIED**
+- **Real-dataset evaluation:** Remains **hard-disabled** (`REAL_DATASET_RUNNER_NOT_AUTHORIZED`)
 
 ---
 
@@ -257,16 +307,6 @@ npm test
 npm run build
 ```
 
-Latest documented Phase 5 verification:
-
-| Verification | Result |
-|---|---|
-| TypeScript strict checking | Passed |
-| ESLint | Passed |
-| Vitest test files | 13/13 passed |
-| Vitest tests | 72/72 passed |
-| Production build | Passed |
-
 ### Backend
 
 Run these commands from `backend/`:
@@ -277,28 +317,25 @@ python -m ruff check .
 python -m ruff format --check .
 ```
 
-The Phase 4 Stage 5 closure evidence records 71 passing backend tests and successful linting and formatting checks.
-
-The results above describe documented verification at the respective phase milestones; they are not a claim that every environment has been independently tested after cloning.
+The results above describe documented verification at the Phase 6 closure milestone; they are not a claim that every environment has been independently tested after cloning.
 
 ---
 
 ## Development Roadmap
 
-The project is being developed incrementally.
+The project is being developed incrementally under the approved SRS v1.3 roadmap.
 
-| Area | Current status |
+| Area / Phase | Current status |
 |---|---|
-| Dataset inventory and evaluation methodology | Established |
-| Evaluation framework foundation | Implemented |
-| Backend infrastructure and security | Partially completed |
-| Frontend foundation and user experience | Completed |
-| Document detection | Planned |
-| Perspective correction and scanning pipeline | Planned |
-| Image enhancement and quality assessment | Planned |
-| AI/ML model integration | Planned |
+| Dataset inventory and evaluation methodology (Phase 3) | Established *(licensing gate `M2` open)* |
+| Evaluation framework foundation (Phase 3 Step 3) | Implemented |
+| Backend infrastructure and security (Phase 4) | Partially completed *(Stage 5 closed)* |
+| Frontend foundation and user experience (Phase 5) | Completed |
+| **Core document detection and scanning â€” V1 (Phase 6)** | **Completed (software integration; `BLK-P6-01` open)** |
+| **Phase 7** | **Not started â€” awaiting separate planning and authorization** |
+| Batch processing and multi-page management | Planned |
+| Quality assessment and classification | Planned |
 | OCR integration | Planned |
-| Advanced evaluation and benchmarking | Planned |
 | Production deployment | Planned |
 
 ---
@@ -309,15 +346,16 @@ This repository represents an actively developed project, not a finished product
 
 Known limitations include:
 
-- The complete document-scanning and computer-vision pipeline is not yet available.
-- Backend readiness may return `503 not_ready` when required classical computer-vision dependencies are unavailable.
-- Background jobs currently use an in-memory queue and are not durable across application restarts.
+- **`BLK-P6-01` (OPEN):** The active classical V1 detector (`provisional_classical_seg_contour_v1`, `0.1.0-provisional`) is provisional and unlocked; MIDV-500 licensing remains `UNVERIFIED`, and real-dataset evaluation is hard-disabled.
+- **`L-03`:** Single-page PDF export with `a4`/`letter` page sizing scales very small images up to fit the 150 DPI canvas.
+- The evaluation test suite reports `71/74` passing in this clone because `evaluation/tests/fixtures/midv500` is gitignored and absent.
+- Background jobs and sessions currently use in-memory state and are not durable across application restarts.
 - Production identity-provider integration and deployment infrastructure remain future work.
-- Manual browser-based responsive visual verification remains pending.
 - Production/reverse-proxy Content Security Policy verification remains a pre-release requirement.
-- Several advanced API capabilities are intentionally deferred to later development phases.
+- Pre-existing `StarletteDeprecationWarning` remains from pinned `starlette`/`httpx`.
+- Upload format support currently covers `JPEG`, `PNG`, and `WEBP` only (`F01: PARTIAL`).
 
-The readiness endpoint should be used to determine whether the current backend environment has the capabilities required for operation.
+The readiness endpoint (`GET /api/v1/ready`) should be used to determine whether the current backend environment has the capabilities required for operation.
 
 ---
 
@@ -345,7 +383,7 @@ These documents provide traceability between requirements, implementation decisi
 
 **Kunal Kumar**
 
-MCA — Artificial Intelligence and Machine Learning
+MCA â€” Artificial Intelligence and Machine Learning
 
 - GitHub: https://github.com/KunalKumar1304
 
