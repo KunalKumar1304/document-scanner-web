@@ -1,12 +1,14 @@
-"""V1 document detection, scanning, enhancement, and export endpoints.
+"""Document detection, scanning, enhancement, corners, and export endpoints.
 
-Covers SRS v1.3 API-07, API-08, API-09, API-19, and API-20.
+Covers SRS v1.3 API-07, API-08, API-09, API-10, API-19, and API-20.
 Reuses Phase 4 session operation leases, atomic storage, path confinement,
 and _LeaseReleasingFileResponse.
 """
 
 from __future__ import annotations
 
+import logging
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,10 +33,15 @@ from app.core.storage import (
     ensure_secure_directory,
     resolve_confined_path,
 )
-from app.detection import get_active_detector
+from app.detection import ProvisionalClassicalV1Detector, get_active_detector
+from app.detection.geometry import validate_quad_points
 from app.enhancement import EnhancementParams, enhance_document
 from app.export import export_document
 from app.models.schemas import (
+    CandidateQuadSchema,
+    CornersUpdateRequest,
+    CornersUpdateResponse,
+    DetectRequest,
     DetectResponse,
     EnhanceRequest,
     EnhanceResponse,
@@ -51,12 +58,14 @@ from app.scanner import (
 )
 from app.services.session_manager import SessionManager, StoredExportRecord
 
+logger = logging.getLogger("app.scanning")
 router = APIRouter(prefix="/sessions", tags=["Scanning"])
 
 PrincipalDep = Annotated[AuthPrincipal, Depends(get_current_principal)]
 
 _WARPED_FILE = "warped.png"
 _WARPED_PREVIEW_FILE = "warped_preview.jpg"
+_WARPED_PREVIEW_LIVE_FILE = "warped_preview_live.jpg"
 _ENHANCED_FILE = "enhanced.png"
 _ENHANCED_PREVIEW_FILE = "enhanced_preview.jpg"
 
@@ -84,8 +93,10 @@ async def detect_document(
     image_id: UUID,
     request: Request,
     principal: PrincipalDep,
+    body: DetectRequest | None = None,
 ) -> DetectResponse:
     """Run provisional classical V1 boundary detection (SRS v1.3 API-07, F10–F22)."""
+    req_body = body or DetectRequest()
     settings: Settings = request.app.state.settings
     manager: SessionManager = request.app.state.session_manager
 
@@ -109,20 +120,55 @@ async def detect_document(
             lease_transferred = True
 
         def _run_detect() -> DetectResponse:
+            t0 = time.perf_counter()
             bgr = _load_bgr_image(src_path)
+            t_load = time.perf_counter()
             detector = get_active_detector(
                 working_max_dim=settings.detection_working_max_dim
             )
-            result = detector.detect(bgr)
+            if isinstance(detector, ProvisionalClassicalV1Detector):
+                result = detector.detect(bgr, max_candidates=req_body.max_candidates)
+            else:
+                result = detector.detect(bgr)
+            t_done = time.perf_counter()
+            logger.debug(
+                "Detection complete",
+                extra={
+                    "load_ms": round((t_load - t0) * 1000.0, 2),
+                    "detect_ms": round((t_done - t_load) * 1000.0, 2),
+                },
+            )
+            candidates = [
+                CandidateQuadSchema(
+                    corners=cand.to_corner_list(),
+                    confidence=cand.confidence,
+                    is_clipped=cand.is_clipped,
+                )
+                for cand in result.candidates[: req_body.max_candidates]
+            ]
+            stage_path = (
+                list(result.stage_path)
+                if req_body.diagnostic and result.stage_path
+                else None
+            )
+            timings_ms = (
+                dict(result.timings_ms)
+                if req_body.diagnostic and result.timings_ms is not None
+                else None
+            )
             return DetectResponse(
                 corners=result.to_corner_list(),
                 confidence=result.confidence,
                 auto_detected=result.auto_detected,
                 is_clipped=result.is_clipped,
+                needs_manual_review=result.needs_manual_review,
                 pipeline_id=result.pipeline_id,
                 pipeline_version=result.pipeline_version,
                 is_provisional=result.is_provisional,
                 failure_reason=result.failure_reason,
+                candidates=candidates,
+                stage_path=stage_path,
+                timings_ms=timings_ms,
             )
 
         return await _run_thread_holding_lease(
@@ -139,6 +185,92 @@ async def detect_document(
             await manager.release_operation(session_id)
 
 
+@router.put(
+    "/{session_id}/images/{image_id}/corners",
+    response_model=CornersUpdateResponse,
+)
+async def update_corners(
+    session_id: UUID,
+    image_id: UUID,
+    body: CornersUpdateRequest,
+    request: Request,
+    principal: PrincipalDep,
+) -> CornersUpdateResponse:
+    """Validate and persist manual document corners (API-10, F45–F47, F54, F102)."""
+    settings: Settings = request.app.state.settings
+    manager: SessionManager = request.app.state.session_manager
+
+    session = await manager.acquire_operation(
+        session_id,
+        owner_subject=principal.subject,
+        is_operator=(principal.role == "operator"),
+    )
+    try:
+        image = await manager.get_image_record_locked(session, image_id)
+        pts: list[tuple[float, float]] = [
+            (float(p[0]), float(p[1])) for p in body.corners
+        ]
+        for x, y in pts:
+            if (
+                x < 0.0
+                or y < 0.0
+                or x > float(image.width - 1)
+                or y > float(image.height - 1)
+            ):
+                raise UnprocessableEntityError(
+                    message=(
+                        f"Corner ({x:.2f}, {y:.2f}) lies outside image bounds "
+                        f"[0..{image.width - 1}, 0..{image.height - 1}]."
+                    ),
+                    code="invalid_quad",
+                )
+
+        ok, reason = validate_quad_points(pts, min_area=100.0)
+        if not ok:
+            raise UnprocessableEntityError(
+                message=f"Invalid quadrilateral: {reason}.",
+                code="invalid_quad",
+            )
+
+        rounded_corners = [[round(x, 2), round(y, 2)] for x, y in pts]
+
+        # A changed quadrilateral makes every previously committed scan, live
+        # preview, and downstream enhancement stale. Invalidate artifacts, bump
+        # preview_seq floor, and persist corners atomically under _lock (R-S3-01B).
+        cache_dir = _image_cache_dir(session.work_dir, image_id)
+
+        def _cleanup_on_corners_change() -> None:
+            if cache_dir.is_dir():
+                for stale_name in (
+                    _WARPED_FILE,
+                    _WARPED_PREVIEW_FILE,
+                    _WARPED_PREVIEW_LIVE_FILE,
+                    _ENHANCED_FILE,
+                    _ENHANCED_PREVIEW_FILE,
+                ):
+                    resolve_confined_path(cache_dir, stale_name).unlink(missing_ok=True)
+
+        await manager.invalidate_and_update_image_state(
+            session,
+            image_id,
+            artifact_fn=_cleanup_on_corners_change,
+            bump_state_revision=True,
+            manual_corners=rounded_corners,
+            clear_scan_state=True,
+        )
+
+        return CornersUpdateResponse(
+            corners=rounded_corners,
+            is_valid=True,
+            preview_url=(
+                f"{settings.api_v1_prefix}/sessions/{session_id}/images/{image_id}"
+                "?variant=original"
+            ),
+        )
+    finally:
+        await manager.release_operation(session_id)
+
+
 @router.post(
     "/{session_id}/images/{image_id}/scan",
     response_model=ScanResponse,
@@ -150,7 +282,7 @@ async def scan_document(
     principal: PrincipalDep,
     body: ScanRequest | None = None,
 ) -> ScanResponse:
-    """Warp full-res original via 4-point homography (API-08, F23–F25, F28, F30–F31)."""
+    """Warp source via homography, rotation, align & aspect (API-08, F23–F31, F52)."""
     settings: Settings = request.app.state.settings
     manager: SessionManager = request.app.state.session_manager
     req_body = body or ScanRequest()
@@ -162,23 +294,50 @@ async def scan_document(
     )
     lease_transferred = False
     try:
-        image = await manager.get_image_record_locked(session, image_id)
-        src_path = resolve_confined_path(session.uploads_dir, image.filename)
+        cache_dir = _image_cache_dir(session.work_dir, image_id)
+        (
+            filename,
+            stored_manual_corners,
+            existing_scan_id,
+            captured_state_revision,
+            live_seq,
+        ) = await manager.capture_scan_context(
+            session, image_id, preview_only=req_body.preview_only
+        )
+
+        src_path = resolve_confined_path(session.uploads_dir, filename)
         if not src_path.is_file():
             raise NotFoundError(
                 message="Stored image file is missing.",
                 code="image_not_found",
             )
-        cache_dir = _image_cache_dir(session.work_dir, image_id)
 
         def _mark_transferred() -> None:
             nonlocal lease_transferred
             lease_transferred = True
 
-        def _run_scan() -> tuple[int, int, list[list[float]], bool]:
+        def _run_scan() -> tuple[
+            int,
+            int,
+            list[list[float]],
+            bool,
+            float,
+            float,
+            dict[str, float],
+            bytes,
+            bytes | None,
+        ]:
+            t0 = time.perf_counter()
             original = _load_bgr_image(src_path)
+            t_load = time.perf_counter()
+
+            detect_ms = 0.0
             if req_body.corners is not None:
                 corners = req_body.corners
+                assume_ordered = True
+                auto_detected = False
+            elif stored_manual_corners is not None:
+                corners = stored_manual_corners
                 assume_ordered = True
                 auto_detected = False
             else:
@@ -189,44 +348,53 @@ async def scan_document(
                 corners = det.to_corner_list()
                 assume_ordered = False
                 auto_detected = det.auto_detected
+                detect_ms = (time.perf_counter() - t_load) * 1000.0
 
+            t_warp_start = time.perf_counter()
             warp = scan_from_original(
                 original,
                 corners,
                 assume_ordered=assume_ordered,
+                aspect_mode=req_body.aspect_mode,
+                rotation_deg=req_body.rotation_deg,
+                auto_align=req_body.auto_align,
+                preview_only=req_body.preview_only,
+                preview_max_dim=settings.preview_max_dim,
                 trim_margin_px=req_body.trim_margin_px,
                 max_pixels=settings.max_warp_pixels,
                 max_dimension=settings.max_warp_dimension,
             )
+            t_warp_end = time.perf_counter()
 
-            ensure_secure_directory(
-                cache_dir, enforce_windows_acl=settings.enforce_windows_acl
-            )
-            warped_png = encode_lossless_png(warp.image)
             preview_jpg = encode_preview_jpeg(
                 warp.image,
                 max_dim=settings.preview_max_dim,
                 quality=settings.preview_jpeg_quality,
             )
+            warped_png: bytes | None = None
+            if not req_body.preview_only:
+                warped_png = encode_lossless_png(warp.image)
 
-            # Invalidate stale enhanced cache BEFORE overwriting warped artifacts
-            # so a mid-write failure cannot expose stale outputs (L-S2-02).
-            for stale_name in (_ENHANCED_FILE, _ENHANCED_PREVIEW_FILE):
-                resolve_confined_path(cache_dir, stale_name).unlink(missing_ok=True)
-
-            atomic_write_bytes(
-                resolve_confined_path(cache_dir, _WARPED_FILE),
-                warped_png,
-                enforce_windows_acl=settings.enforce_windows_acl,
-            )
-            atomic_write_bytes(
-                resolve_confined_path(cache_dir, _WARPED_PREVIEW_FILE),
-                preview_jpg,
-                enforce_windows_acl=settings.enforce_windows_acl,
-            )
-
+            t_end = time.perf_counter()
+            timings_ms = {
+                "load_ms": round((t_load - t0) * 1000.0, 2),
+                "detect_ms": round(detect_ms, 2),
+                "warp_ms": round((t_warp_end - t_warp_start) * 1000.0, 2),
+                "encode_ms": round((t_end - t_warp_end) * 1000.0, 2),
+                "total_ms": round((t_end - t0) * 1000.0, 2),
+            }
             ordered_list = [[round(x, 2), round(y, 2)] for x, y in warp.ordered_corners]
-            return warp.width, warp.height, ordered_list, auto_detected
+            return (
+                warp.width,
+                warp.height,
+                ordered_list,
+                auto_detected,
+                warp.applied_rotation_deg,
+                warp.deskew_angle_deg,
+                timings_ms,
+                preview_jpg,
+                warped_png,
+            )
 
         try:
             (
@@ -234,6 +402,11 @@ async def scan_document(
                 out_h,
                 ordered_corners,
                 auto_detected,
+                applied_rotation_deg,
+                deskew_angle_deg,
+                timings_ms,
+                preview_jpg,
+                warped_png,
             ) = await _run_thread_holding_lease(
                 _run_scan,
                 manager=manager,
@@ -249,28 +422,86 @@ async def scan_document(
                 code=exc.code,
             ) from exc
 
-        scan_id = uuid.uuid4()
-        await manager.update_image_scan_state(
-            session,
-            image_id,
-            scan_id=scan_id,
-            warped_width=out_w,
-            warped_height=out_h,
-            auto_detected=auto_detected,
-            has_warped=True,
-            has_enhanced=False,
+        ensure_secure_directory(
+            cache_dir, enforce_windows_acl=settings.enforce_windows_acl
         )
+
+        if req_body.preview_only:
+            # Atomically check sequence AND write isolated live-preview artifact
+            # under session_manager._lock so older previews cannot overwrite newer
+            # commits or resurrect after invalidation (R-S3-01).
+            live_path = resolve_confined_path(cache_dir, _WARPED_PREVIEW_LIVE_FILE)
+
+            def _write_live() -> None:
+                atomic_write_bytes(
+                    live_path,
+                    preview_jpg,
+                    enforce_windows_acl=settings.enforce_windows_acl,
+                )
+
+            await manager.commit_live_preview_artifact(
+                session, image_id, live_seq, _write_live
+            )
+            scan_id = existing_scan_id or uuid.uuid4()
+            preview_url = (
+                f"{settings.api_v1_prefix}/sessions/{session_id}/images/{image_id}"
+                f"?variant=warped_preview_live&seq={live_seq}"
+            )
+        else:
+            assert warped_png is not None
+            scan_id = uuid.uuid4()
+
+            def _commit_full_scan() -> None:
+                # Invalidate stale enhanced cache & live preview BEFORE overwriting
+                # warped artifacts so a mid-write failure cannot expose stale outputs.
+                for stale_name in (
+                    _ENHANCED_FILE,
+                    _ENHANCED_PREVIEW_FILE,
+                    _WARPED_PREVIEW_LIVE_FILE,
+                ):
+                    resolve_confined_path(cache_dir, stale_name).unlink(missing_ok=True)
+
+                atomic_write_bytes(
+                    resolve_confined_path(cache_dir, _WARPED_FILE),
+                    warped_png,
+                    enforce_windows_acl=settings.enforce_windows_acl,
+                )
+                atomic_write_bytes(
+                    resolve_confined_path(cache_dir, _WARPED_PREVIEW_FILE),
+                    preview_jpg,
+                    enforce_windows_acl=settings.enforce_windows_acl,
+                )
+
+            await manager.invalidate_and_update_image_state(
+                session,
+                image_id,
+                artifact_fn=_commit_full_scan,
+                expected_state_revision=captured_state_revision,
+                bump_state_revision=True,
+                scan_id=scan_id,
+                warped_width=out_w,
+                warped_height=out_h,
+                auto_detected=auto_detected,
+                has_warped=True,
+                has_enhanced=False,
+            )
+            preview_url = (
+                f"{settings.api_v1_prefix}/sessions/{session_id}/images/{image_id}"
+                "?variant=warped_preview"
+            )
 
         return ScanResponse(
             scan_id=scan_id,
             width=out_w,
             height=out_h,
-            preview_url=(
-                f"{settings.api_v1_prefix}/sessions/{session_id}/images/{image_id}"
-                "?variant=warped_preview"
-            ),
+            preview_url=preview_url,
             ordered_corners=ordered_corners,
             auto_detected=auto_detected,
+            applied_rotation_deg=applied_rotation_deg,
+            deskew_angle_deg=deskew_angle_deg,
+            aspect_mode=req_body.aspect_mode,
+            preview_only=req_body.preview_only,
+            timings_ms=timings_ms,
         )
     finally:
         if not lease_transferred:
@@ -288,7 +519,7 @@ async def enhance_scan(
     request: Request,
     principal: PrincipalDep,
 ) -> EnhanceResponse:
-    """Apply V1 enhancement to cached warped scan (API-09, F32–F34, F36–F38, F42)."""
+    """Apply canonical enhancement to cached warped scan (API-09, F32–F44, F95, F97)."""
     settings: Settings = request.app.state.settings
     manager: SessionManager = request.app.state.session_manager
 
@@ -322,11 +553,20 @@ async def enhance_scan(
             brightness=body.brightness,
             contrast=body.contrast,
             sharpen=body.sharpen,
+            clahe=body.clahe,
+            clahe_clip_limit=body.clahe_clip_limit,
+            shadow=body.shadow,
+            denoise=body.denoise,
+            adaptive_block_size=body.adaptive_block_size,
+            adaptive_c=body.adaptive_c,
         )
 
-        def _run_enhance() -> None:
+        def _run_enhance() -> dict[str, float]:
+            t0 = time.perf_counter()
             warped = _load_bgr_image(warped_path)
+            t_load = time.perf_counter()
             enhanced = enhance_document(warped, params)
+            t_enh = time.perf_counter()
             enhanced_png = encode_lossless_png(enhanced)
             preview_jpg = encode_preview_jpeg(
                 enhanced,
@@ -343,8 +583,15 @@ async def enhance_scan(
                 preview_jpg,
                 enforce_windows_acl=settings.enforce_windows_acl,
             )
+            t_end = time.perf_counter()
+            return {
+                "load_ms": round((t_load - t0) * 1000.0, 2),
+                "enhance_ms": round((t_enh - t_load) * 1000.0, 2),
+                "encode_ms": round((t_end - t_enh) * 1000.0, 2),
+                "total_ms": round((t_end - t0) * 1000.0, 2),
+            }
 
-        await _run_thread_holding_lease(
+        timings_ms = await _run_thread_holding_lease(
             _run_enhance,
             manager=manager,
             session_id=session_id,
@@ -367,7 +614,14 @@ async def enhance_scan(
                 "brightness": params.brightness,
                 "contrast": params.contrast,
                 "sharpen": params.sharpen,
+                "clahe": params.clahe,
+                "clahe_clip_limit": params.clahe_clip_limit,
+                "shadow": params.shadow,
+                "denoise": params.denoise,
+                "adaptive_block_size": params.adaptive_block_size,
+                "adaptive_c": params.adaptive_c,
             },
+            timings_ms=timings_ms,
         )
     finally:
         if not lease_transferred:

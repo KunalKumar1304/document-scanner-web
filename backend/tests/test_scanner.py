@@ -9,10 +9,14 @@ import pytest
 from app.scanner import (
     HomographyError,
     apply_margin_trim,
+    apply_rotation,
     compute_four_point_homography,
     encode_lossless_png,
     encode_preview_jpeg,
+    estimate_residual_skew_deg,
+    estimate_target_dimensions,
     scan_from_original,
+    validate_rotation_deg,
     warp_document_full_res,
 )
 
@@ -174,3 +178,132 @@ def test_preview_jpeg_composites_bgra_transparent_onto_white() -> None:
     assert decoded is not None
     center = decoded[24, 24]
     assert all(int(c) >= 250 for c in center)
+
+
+def test_lossless_orthogonal_rotation_cw_convention() -> None:
+    """F26 & F52: Clockwise-positive orthogonal rotations are lossless & exact."""
+    img = np.zeros((40, 60, 3), dtype=np.uint8)
+    # Mark top-left corner uniquely (red) and top-right (green).
+    img[0:4, 0:4] = (0, 0, 255)
+    img[0:4, 56:60] = (0, 255, 0)
+
+    r0 = apply_rotation(img, 0.0)
+    assert np.array_equal(r0, img)
+
+    r90 = apply_rotation(img, 90.0)
+    assert r90.shape == (60, 40, 3)
+    # Top-left moves to top-right under +90 deg CW.
+    assert r90[1, 38].tolist() == [0, 0, 255]
+
+    rm90 = apply_rotation(img, -90.0)
+    assert rm90.shape == (60, 40, 3)
+    # Top-right moves to top-left under -90 deg CCW.
+    assert rm90[1, 1].tolist() == [0, 255, 0]
+
+    r180 = apply_rotation(img, -180.0)
+    assert r180.shape == (40, 60, 3)
+    assert r180[38, 58].tolist() == [0, 0, 255]
+
+    # Four +90 CW steps return byte-identically to source.
+    roundtrip = img
+    for _ in range(4):
+        roundtrip = apply_rotation(roundtrip, 90.0)
+    assert np.array_equal(roundtrip, img)
+
+
+def test_rotation_validation_half_open_range_and_fine_angle() -> None:
+    """F52: rotation_deg enforces [-180, 180) and rejects bool/NaN/Inf."""
+    assert validate_rotation_deg(-180.0) == -180.0
+    assert validate_rotation_deg(179.9) == 179.9
+
+    for bad in (180.0, -180.1, 270.0, float("nan"), float("inf"), True, False):
+        with pytest.raises(ValueError):
+            validate_rotation_deg(bad)  # type: ignore[arg-type]
+
+    img = np.full((80, 120, 3), 240, dtype=np.uint8)
+    rot_fine = apply_rotation(img, 12.5)
+    assert rot_fine.shape[0] > 80 and rot_fine.shape[1] > 120
+    # Corners filled with clean white border.
+    assert rot_fine[0, 0].tolist() == [255, 255, 255]
+
+
+def test_rotation_boundary_values_and_orthogonal_tolerance(monkeypatch) -> None:
+    """F52: Exercise half-open boundaries and the 1e-6 orthogonal fast path."""
+    img = np.zeros((12, 18, 3), dtype=np.uint8)
+    img[0, 0] = (0, 0, 255)
+
+    assert validate_rotation_deg(-180.0) == -180.0
+    assert validate_rotation_deg(179.999) == 179.999
+    assert validate_rotation_deg(-179.999) == -179.999
+    with pytest.raises(ValueError):
+        validate_rotation_deg(180.0)
+
+    # Strictly within tolerance uses the lossless orthogonal path; outside it
+    # requires a fine-angle warp (and therefore a larger bounding canvas).
+    import app.scanner.homography as homography_module
+
+    original_warp = homography_module.cv2.warpAffine
+    warp_calls = []
+
+    def tracked_warp(*args, **kwargs):
+        warp_calls.append(True)
+        return original_warp(*args, **kwargs)
+
+    monkeypatch.setattr(homography_module.cv2, "warpAffine", tracked_warp)
+    within = apply_rotation(img, 90.0 + 0.5e-6)
+    assert not warp_calls
+    exact = apply_rotation(img, 90.0)
+    assert np.array_equal(within, exact)
+    apply_rotation(img, 90.0 + 2.0e-6)
+    assert warp_calls
+
+    near_positive = apply_rotation(img, 179.999)
+    near_negative = apply_rotation(img, -179.999)
+    assert near_positive.size and near_negative.size
+
+
+def test_aspect_ratio_modes_a4_and_letter() -> None:
+    """F27: A4 and Letter aspect modes preserve orientation and target ratio."""
+    portrait_quad = ((0.0, 0.0), (500.0, 0.0), (500.0, 800.0), (0.0, 800.0))
+    w_a4, h_a4 = estimate_target_dimensions(portrait_quad, aspect_mode="a4")
+    assert h_a4 == 800
+    assert abs((w_a4 / h_a4) - (210.0 / 297.0)) < 0.01
+
+    landscape_quad = ((0.0, 0.0), (1000.0, 0.0), (1000.0, 600.0), (0.0, 600.0))
+    w_let, h_let = estimate_target_dimensions(landscape_quad, aspect_mode="letter")
+    assert w_let == 1000
+    assert abs((h_let / w_let) - (8.5 / 11.0)) < 0.01
+
+
+def test_estimate_residual_skew_and_blank_guard() -> None:
+    """F29: Synthetic +/-3 deg text aligns within +/-0.5 deg; blank stays 0."""
+    blank = np.full((400, 600, 3), 250, dtype=np.uint8)
+    ang_b, conf_b = estimate_residual_skew_deg(blank)
+    assert ang_b == 0.0 and conf_b == 0.0
+
+    # Synthetic horizontal text lines on clean paper.
+    page = np.full((600, 800, 3), 255, dtype=np.uint8)
+    for y in range(100, 520, 28):
+        cv2.line(page, (80, y), (720, y), (20, 20, 20), 4)
+
+    for applied_skew in (-3.0, 3.0):
+        skewed = apply_rotation(page, applied_skew)
+        est_cw, conf = estimate_residual_skew_deg(skewed, max_skew_deg=5.0)
+        assert conf >= 0.35
+        # Correcting skewed image by est_cw should cancel applied_skew within 0.5 deg.
+        assert abs(applied_skew + est_cw) <= 0.5
+
+
+def test_preview_only_scan_downscales_and_keeps_full_res_corners() -> None:
+    """F53: preview_only produces smaller preview while reporting full-res corners."""
+    src = np.full((2400, 1800, 3), 220, dtype=np.uint8)
+    quad = [(180.0, 240.0), (1620.0, 240.0), (1620.0, 2160.0), (180.0, 2160.0)]
+    preview_res = scan_from_original(
+        src, quad, assume_ordered=True, preview_only=True, preview_max_dim=800
+    )
+    assert preview_res.width <= 800 and preview_res.height <= 800
+    assert abs(preview_res.ordered_corners[0][0] - 180.0) < 2.0
+    assert abs(preview_res.ordered_corners[2][1] - 2160.0) < 2.0
+
+    full_res = scan_from_original(src, quad, assume_ordered=True, preview_only=False)
+    assert full_res.width > 1400 and full_res.height > 1900

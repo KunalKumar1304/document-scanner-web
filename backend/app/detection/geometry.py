@@ -1,4 +1,4 @@
-"""Deterministic quadrilateral geometry helpers for V1 detection (F15, F22)."""
+"""Deterministic quadrilateral geometry helpers (F15, F18, F22)."""
 
 from __future__ import annotations
 
@@ -6,12 +6,14 @@ import itertools
 import math
 from collections.abc import Sequence
 
+import cv2
 import numpy as np
 
 CornerTuple = tuple[
     tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]
 ]
 
+DEFAULT_CANDIDATE_IOU_THRESHOLD = 0.35
 _EPS = 1e-9
 
 
@@ -237,3 +239,36 @@ def build_fallback_quad(
     if bottom <= top:
         top, bottom = 0.0, float(h - 1)
     return ((left, top), (right, top), (right, bottom), (left, bottom))
+
+
+def polygon_iou(
+    quad_a: Sequence[tuple[float, float]],
+    quad_b: Sequence[tuple[float, float]],
+) -> float:
+    """Compute convex quadrilateral IoU in [0.0, 1.0] (F18).
+
+    Fail-safe on malformed input: returns 0.0 if either polygon is
+    degenerate, non-convex, self-intersecting, or zero-area so invalid
+    geometry can never suppress a distinct valid document.
+    """
+    ok_a, _ = validate_quad_points(quad_a, min_area=1e-6)
+    ok_b, _ = validate_quad_points(quad_b, min_area=1e-6)
+    if not ok_a or not ok_b:
+        return 0.0
+
+    area_a = polygon_area(quad_a)
+    area_b = polygon_area(quad_b)
+    if area_a <= 1e-6 or area_b <= 1e-6:
+        return 0.0
+
+    pts_a = np.asarray(quad_a, dtype=np.float32).reshape(-1, 2)
+    pts_b = np.asarray(quad_b, dtype=np.float32).reshape(-1, 2)
+    inter_area, _ = cv2.intersectConvexConvex(pts_a, pts_b)
+    inter = max(0.0, float(inter_area))
+    if not math.isfinite(inter) or inter <= 0.0:
+        return 0.0
+
+    union = area_a + area_b - inter
+    if union <= 1e-6 or not math.isfinite(union):
+        return 0.0
+    return float(max(0.0, min(1.0, inter / union)))

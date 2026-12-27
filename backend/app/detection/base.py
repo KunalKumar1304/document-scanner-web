@@ -11,8 +11,21 @@ from app.detection.geometry import CornerTuple
 
 
 @dataclass(frozen=True)
+class CandidateQuad:
+    """Ranked non-overlapping document candidate quadrilateral (F18)."""
+
+    corners: CornerTuple
+    confidence: float
+    is_clipped: bool = False
+
+    def to_corner_list(self) -> list[list[float]]:
+        """Return JSON-serializable [[x, y], ...] ordered [TL, TR, BR, BL]."""
+        return [[round(x, 2), round(y, 2)] for x, y in self.corners]
+
+
+@dataclass(frozen=True)
 class DetectionResult:
-    """Standardized output of a document boundary detector (SRS v1.3 F10, F15, F22)."""
+    """Standardized output of a document boundary detector (SRS v1.3 F10–F22)."""
 
     corners: CornerTuple
     confidence: float
@@ -22,6 +35,10 @@ class DetectionResult:
     pipeline_version: str
     is_provisional: bool = True
     failure_reason: str | None = None
+    needs_manual_review: bool = False
+    candidates: tuple[CandidateQuad, ...] = ()
+    stage_path: tuple[str, ...] = ()
+    timings_ms: dict[str, float] | None = None
 
     def to_corner_list(self) -> list[list[float]]:
         """Return JSON-serializable [[x, y], ...] ordered [TL, TR, BR, BL]."""

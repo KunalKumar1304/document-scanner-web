@@ -9,6 +9,7 @@ export interface ImagePreviewProps {
   localPreviewUrl: string | null
   isReplacing?: boolean
   onPreviewError: (imageId: string) => void
+  onImageElementReady?: (element: HTMLImageElement | null) => void
   overlaySlot?: ReactNode
   variantLabel?: string
   className?: string
@@ -19,6 +20,7 @@ export default function ImagePreview({
   localPreviewUrl,
   isReplacing = false,
   onPreviewError,
+  onImageElementReady,
   overlaySlot,
   variantLabel,
   className,
@@ -84,6 +86,7 @@ export default function ImagePreview({
           <div className="relative flex max-w-full items-center justify-center">
             <img
               key={image.imageId}
+              ref={(el) => onImageElementReady?.(el)}
               src={previewSrc}
               alt={altText}
               onLoad={handleLoad}

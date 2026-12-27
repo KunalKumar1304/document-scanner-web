@@ -7,11 +7,16 @@ import pytest
 
 from app.enhancement import (
     EnhancementParams,
+    apply_adaptive_threshold,
     apply_brightness_contrast,
+    apply_clahe,
     apply_colour_mode,
+    apply_noise_reduction,
     apply_otsu_threshold,
+    apply_shadow_correction,
     apply_sharpening,
     enhance_document,
+    resolve_adaptive_block_size,
 )
 
 
@@ -96,7 +101,7 @@ def test_sharpening_and_parameter_validation() -> None:
     assert sharp.dtype == np.uint8
 
     with pytest.raises(ValueError):
-        EnhancementParams(mode="clahe")  # type: ignore[arg-type]
+        EnhancementParams(mode="invalid_mode")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         EnhancementParams(brightness=150.0)
     with pytest.raises(ValueError):
@@ -129,3 +134,85 @@ def test_enhancement_rejects_booleans_and_direct_helper_bad_inputs() -> None:
         apply_brightness_contrast(u8_img, brightness=True, contrast=1.0)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         apply_sharpening(u8_img, strength=True)  # type: ignore[arg-type]
+
+
+def test_adaptive_threshold_shadow_and_flat_safety() -> None:
+    """F35: Adaptive threshold produces {0,255} with odd scaled block size."""
+    assert resolve_adaptive_block_size((1200, 900)) % 2 == 1
+    assert resolve_adaptive_block_size((40, 40)) >= 3
+
+    # Gradient shadow across page with dark text stripes.
+    h, w = 240, 320
+    gradient = np.tile(np.linspace(90, 240, w, dtype=np.uint8), (h, 1))
+    gradient[60:72, 40:280] = 25
+    gradient[140:152, 40:280] = 25
+    out = apply_adaptive_threshold(gradient)
+    assert out.shape == (h, w)
+    assert set(np.unique(out).tolist()).issubset({0, 255})
+    # Text remains black (0) on white paper (255) on both shadowed & bright sides.
+    assert int(out[66, 60]) == 0
+    assert int(out[66, 260]) == 0
+    assert int(out[100, 60]) == 255
+
+    # Even block_size rejected.
+    with pytest.raises(ValueError):
+        EnhancementParams(mode="adaptive_threshold", adaptive_block_size=12)
+    # Flat blank image stays safe.
+    flat = np.full((64, 64), 255, dtype=np.uint8)
+    assert np.all(apply_adaptive_threshold(flat) == 255)
+
+
+def test_clahe_preserves_colour_and_bounds_clip_limit() -> None:
+    """F39: CLAHE enhances faint contrast while preserving stamp chroma."""
+    src = _sample_colour_doc()
+    out = apply_clahe(src, clip_limit=2.0)
+    assert out.shape == src.shape
+    stamp = out[115:145, 95:125]
+    assert float(np.mean(stamp[:, :, 2])) > float(np.mean(stamp[:, :, 0])) + 50.0
+
+    with pytest.raises(ValueError):
+        apply_clahe(src, clip_limit=8.0)
+
+
+def test_shadow_correction_equalizes_gradient_and_handles_black() -> None:
+    """F40: Shadow correction reduces gradient spread and guards div-by-zero."""
+    h, w = 200, 240
+    grad = np.tile(np.linspace(80, 235, w, dtype=np.uint8), (h, 1))
+    bgr = np.stack([grad, grad, grad], axis=-1)
+    corrected = apply_shadow_correction(bgr)
+    left_mean = float(np.mean(corrected[:, 20:50]))
+    right_mean = float(np.mean(corrected[:, 190:220]))
+    assert abs(right_mean - left_mean) < 35.0
+
+    all_black = np.zeros((40, 40, 3), dtype=np.uint8)
+    out_black = apply_shadow_correction(all_black)
+    assert out_black.dtype == np.uint8 and np.all(np.isfinite(out_black))
+
+
+def test_noise_reduction_despeckles_binary_and_preserves_text() -> None:
+    """F41: Removes isolated 1px speckles while keeping larger character strokes."""
+    binary = np.full((80, 80), 255, dtype=np.uint8)
+    binary[10, 10] = 0  # 1-px speckle
+    binary[30:38, 20:28] = 0  # solid 8x8 glyph block
+    cleaned = apply_noise_reduction(binary, strength=0.6)
+    assert int(cleaned[10, 10]) == 255
+    assert int(cleaned[34, 24]) == 0
+
+
+def test_custom_enhancement_deterministic_pipeline() -> None:
+    """F44: Combined custom enhancement pipeline executes deterministically."""
+    src = _sample_colour_doc()
+    params = EnhancementParams(
+        mode="colour",
+        shadow=True,
+        clahe=True,
+        clahe_clip_limit=2.0,
+        brightness=5.0,
+        contrast=1.1,
+        denoise=0.3,
+        sharpen=0.4,
+    )
+    out1 = enhance_document(src, params)
+    out2 = enhance_document(src, params)
+    assert np.array_equal(out1, out2)
+    assert out1.shape == src.shape

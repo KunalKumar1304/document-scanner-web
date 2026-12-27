@@ -333,6 +333,7 @@ async def upload_image(
 _VARIANT_FILES: dict[str, tuple[str, str]] = {
     "warped": ("warped.png", "image/png"),
     "warped_preview": ("warped_preview.jpg", "image/jpeg"),
+    "warped_preview_live": ("warped_preview_live.jpg", "image/jpeg"),
     "enhanced": ("enhanced.png", "image/png"),
     "enhanced_preview": ("enhanced_preview.jpg", "image/jpeg"),
 }

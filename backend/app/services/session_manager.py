@@ -9,7 +9,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -67,8 +67,12 @@ class StoredImageRecord:
     warped_width: int | None = None
     warped_height: int | None = None
     auto_detected: bool | None = None
+    manual_corners: list[list[float]] | None = None
     has_warped: bool = False
     has_enhanced: bool = False
+    preview_seq: int = 0
+    committed_preview_seq: int = 0
+    state_revision: int = 0
 
 
 @dataclass
@@ -592,6 +596,44 @@ class SessionManager:
         image = await self.get_image_record_locked(record, image_id)
         return record, image
 
+    def _apply_image_state_fields(
+        self,
+        image: StoredImageRecord,
+        *,
+        scan_id: UUID | None = None,
+        warped_width: int | None = None,
+        warped_height: int | None = None,
+        auto_detected: bool | None = None,
+        manual_corners: list[list[float]] | None = None,
+        clear_manual_corners: bool = False,
+        clear_scan_state: bool = False,
+        has_warped: bool | None = None,
+        has_enhanced: bool | None = None,
+    ) -> None:
+        if clear_scan_state:
+            image.scan_id = None
+            image.warped_width = None
+            image.warped_height = None
+            image.auto_detected = None
+            image.has_warped = False
+            image.has_enhanced = False
+        if scan_id is not None:
+            image.scan_id = scan_id
+        if warped_width is not None:
+            image.warped_width = warped_width
+        if warped_height is not None:
+            image.warped_height = warped_height
+        if auto_detected is not None:
+            image.auto_detected = auto_detected
+        if clear_manual_corners:
+            image.manual_corners = None
+        elif manual_corners is not None:
+            image.manual_corners = [list(pt) for pt in manual_corners]
+        if has_warped is not None:
+            image.has_warped = has_warped
+        if has_enhanced is not None:
+            image.has_enhanced = has_enhanced
+
     async def update_image_scan_state(
         self,
         session: SessionRecord,
@@ -601,6 +643,9 @@ class SessionManager:
         warped_width: int | None = None,
         warped_height: int | None = None,
         auto_detected: bool | None = None,
+        manual_corners: list[list[float]] | None = None,
+        clear_manual_corners: bool = False,
+        clear_scan_state: bool = False,
         has_warped: bool | None = None,
         has_enhanced: bool | None = None,
     ) -> StoredImageRecord:
@@ -612,20 +657,182 @@ class SessionManager:
                     message="Image not found in session.",
                     code="image_not_found",
                 )
-            if scan_id is not None:
-                image.scan_id = scan_id
-            if warped_width is not None:
-                image.warped_width = warped_width
-            if warped_height is not None:
-                image.warped_height = warped_height
-            if auto_detected is not None:
-                image.auto_detected = auto_detected
-            if has_warped is not None:
-                image.has_warped = has_warped
-            if has_enhanced is not None:
-                image.has_enhanced = has_enhanced
+            self._apply_image_state_fields(
+                image,
+                scan_id=scan_id,
+                warped_width=warped_width,
+                warped_height=warped_height,
+                auto_detected=auto_detected,
+                manual_corners=manual_corners,
+                clear_manual_corners=clear_manual_corners,
+                clear_scan_state=clear_scan_state,
+                has_warped=has_warped,
+                has_enhanced=has_enhanced,
+            )
             session.touch()
             return image
+
+    async def capture_scan_context(
+        self,
+        session: SessionRecord,
+        image_id: UUID,
+        *,
+        preview_only: bool,
+    ) -> tuple[str, list[list[float]] | None, UUID | None, int, int]:
+        """Atomically snapshot scan inputs, state_revision, and seq under _lock."""
+        async with self._lock:
+            image = session.images.get(image_id)
+            if image is None:
+                raise NotFoundError(
+                    message="Image not found in session.",
+                    code="image_not_found",
+                )
+            live_seq = 0
+            if preview_only:
+                image.preview_seq += 1
+                live_seq = image.preview_seq
+            corners_snapshot = (
+                [list(pt) for pt in image.manual_corners]
+                if image.manual_corners is not None
+                else None
+            )
+            return (
+                image.filename,
+                corners_snapshot,
+                image.scan_id,
+                image.state_revision,
+                live_seq,
+            )
+
+    async def reserve_live_preview_context(
+        self,
+        session: SessionRecord,
+        image_id: UUID,
+    ) -> tuple[str, list[list[float]] | None, UUID | None, int]:
+        """Atomically snapshot image scan inputs and reserve next preview_seq."""
+        filename, corners, scan_id, _, live_seq = await self.capture_scan_context(
+            session, image_id, preview_only=True
+        )
+        return filename, corners, scan_id, live_seq
+
+    async def invalidate_and_update_image_state(
+        self,
+        session: SessionRecord,
+        image_id: UUID,
+        *,
+        artifact_fn: Callable[[], None] | None = None,
+        expected_state_revision: int | None = None,
+        bump_state_revision: bool = False,
+        scan_id: UUID | None = None,
+        warped_width: int | None = None,
+        warped_height: int | None = None,
+        auto_detected: bool | None = None,
+        manual_corners: list[list[float]] | None = None,
+        clear_manual_corners: bool = False,
+        clear_scan_state: bool = False,
+        has_warped: bool | None = None,
+        has_enhanced: bool | None = None,
+    ) -> tuple[StoredImageRecord, int]:
+        """Atomically verify state_revision, commit/cleanup artifacts, invalidate
+        live previews, and update image metadata in a single ``self._lock`` hold.
+        """
+        async with self._lock:
+            image = session.images.get(image_id)
+            if image is None:
+                raise NotFoundError(
+                    message="Image not found in session.",
+                    code="image_not_found",
+                )
+            if (
+                expected_state_revision is not None
+                and image.state_revision != expected_state_revision
+            ):
+                raise ConflictError(
+                    message=(
+                        "Image state was updated by a newer operation; "
+                        "stale scan result rejected."
+                    ),
+                    code="stale_scan_revision",
+                )
+            if artifact_fn is not None:
+                await asyncio.to_thread(artifact_fn)
+            next_floor = max(image.preview_seq, image.committed_preview_seq) + 1
+            image.preview_seq = next_floor
+            image.committed_preview_seq = next_floor
+            if bump_state_revision:
+                image.state_revision += 1
+            self._apply_image_state_fields(
+                image,
+                scan_id=scan_id,
+                warped_width=warped_width,
+                warped_height=warped_height,
+                auto_detected=auto_detected,
+                manual_corners=manual_corners,
+                clear_manual_corners=clear_manual_corners,
+                clear_scan_state=clear_scan_state,
+                has_warped=has_warped,
+                has_enhanced=has_enhanced,
+            )
+            session.touch()
+            return image, next_floor
+
+    async def next_preview_seq(self, session: SessionRecord, image_id: UUID) -> int:
+        """Reserve a monotonically increasing sequence ID for live previews."""
+        async with self._lock:
+            image = session.images.get(image_id)
+            if image is None:
+                raise NotFoundError(
+                    message="Image not found in session.",
+                    code="image_not_found",
+                )
+            image.preview_seq += 1
+            return image.preview_seq
+
+    async def commit_live_preview_artifact(
+        self,
+        session: SessionRecord,
+        image_id: UUID,
+        seq: int,
+        write_fn: Callable[[], None],
+    ) -> bool:
+        """Atomically check preview seq and commit the live artifact under _lock.
+
+        Holding ``self._lock`` across both sequence validation and artifact
+        write prevents an older preview from overwriting a newer preview or
+        resurrecting after a committed scan / corner update invalidation.
+        """
+        async with self._lock:
+            image = session.images.get(image_id)
+            if image is None or seq < image.committed_preview_seq:
+                return False
+            await asyncio.to_thread(write_fn)
+            image.committed_preview_seq = seq
+            session.touch()
+            return True
+
+    async def invalidate_live_preview_seq(
+        self,
+        session: SessionRecord,
+        image_id: UUID,
+        cleanup_fn: Callable[[], None] | None = None,
+    ) -> int:
+        """Invalidate all in-flight live preview sequences and remove stale artifact."""
+        _, next_floor = await self.invalidate_and_update_image_state(
+            session, image_id, artifact_fn=cleanup_fn
+        )
+        return next_floor
+
+    async def try_commit_preview_seq(
+        self, session: SessionRecord, image_id: UUID, seq: int
+    ) -> bool:
+        """Return True and record seq only if it is newer than committed preview."""
+        async with self._lock:
+            image = session.images.get(image_id)
+            if image is None or seq < image.committed_preview_seq:
+                return False
+            image.committed_preview_seq = seq
+            session.touch()
+            return True
 
     async def register_export(
         self,

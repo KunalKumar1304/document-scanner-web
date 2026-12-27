@@ -13,6 +13,8 @@ vi.mock('../../services/api', async (importOriginal) => {
     deleteSession: vi.fn(),
     uploadImage: vi.fn(),
     deleteImage: vi.fn(),
+    scanDocument: vi.fn(),
+    updateCorners: vi.fn(),
   }
 })
 
@@ -20,6 +22,8 @@ import {
   createSession,
   deleteImage,
   deleteSession,
+  scanDocument,
+  updateCorners,
   uploadImage,
 } from '../../services/api'
 
@@ -227,5 +231,78 @@ describe('ScannerWorkspace', () => {
     )
     expect(createSession).not.toHaveBeenCalled()
     expect(uploadImage).not.toHaveBeenCalled()
+  })
+
+  it('handles Reset (X) and Apply (Ctrl+Enter) shortcuts and pauses them inside inputs', async () => {
+    const user = userEvent.setup()
+    vi.mocked(createSession).mockResolvedValue({
+      session_id: 's-11111111-1111-4111-8111-111111111111',
+      created_at: '2026-12-26T00:00:00Z',
+      expires_at: '2026-12-26T01:00:00Z',
+    })
+    vi.mocked(uploadImage).mockResolvedValue({
+      image_id: 'i-11111111-1111-4111-8111-111111111111',
+      width: 800,
+      height: 1000,
+      format: 'PNG',
+      preview_url: '/api/v1/sessions/s/images/i',
+    })
+    vi.mocked(updateCorners).mockResolvedValue({
+      corners: [
+        [40, 50],
+        [759, 50],
+        [759, 949],
+        [40, 949],
+      ],
+      is_valid: true,
+      preview_url: '/api/v1/sessions/s/images/i?variant=original',
+    })
+    vi.mocked(scanDocument).mockResolvedValue({
+      scan_id: 'c-11111111-1111-4111-8111-111111111111',
+      width: 720,
+      height: 900,
+      preview_url: '/api/v1/sessions/s/images/i?variant=warped_preview',
+      ordered_corners: [
+        [40, 50],
+        [759, 50],
+        [759, 949],
+        [40, 949],
+      ],
+      auto_detected: false,
+    })
+
+    renderWorkspace()
+    await user.upload(
+      screen.getByLabelText('Choose document image file'),
+      makeFile('doc.png'),
+    )
+    expect(await screen.findByText('Adjust corners')).toBeInTheDocument()
+
+    // Enter adjust mode and nudge TL X away from default 40 -> 120
+    await user.click(screen.getByRole('button', { name: 'Adjust corners' }))
+    const tlX = screen.getByLabelText('TL X coordinate') as HTMLInputElement
+    fireEvent.change(tlX, { target: { value: '120' } })
+    expect(tlX.value).toBe('120')
+
+    // Pressing X INSIDE the numeric input must NOT reset corners
+    fireEvent.keyDown(tlX, { key: 'x' })
+    expect(tlX.value).toBe('120')
+
+    // Pressing Ctrl+Enter INSIDE the input must NOT trigger Apply
+    fireEvent.keyDown(tlX, { key: 'Enter', ctrlKey: true })
+    expect(updateCorners).not.toHaveBeenCalled()
+
+    // Pressing X OUTSIDE inputs resets corners back to inset default (40)
+    fireEvent.keyDown(window, { key: 'x' })
+    expect((screen.getByLabelText('TL X coordinate') as HTMLInputElement).value).toBe('40')
+
+    // Pressing Ctrl+Enter OUTSIDE inputs saves corners & runs scan
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => {
+      expect(updateCorners).toHaveBeenCalledTimes(1)
+    })
+    await waitFor(() => {
+      expect(scanDocument).toHaveBeenCalled()
+    })
   })
 })

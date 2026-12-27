@@ -2,6 +2,8 @@ import type {
   ApiErrorEnvelope,
   CapabilityState,
   CapabilityStatus,
+  CornerPoint,
+  CornersUpdateResponse,
   DetectResponse,
   EnhanceRequest,
   EnhanceResponse,
@@ -695,7 +697,48 @@ export async function scanDocument(
   return parsed.data as unknown as ScanResponse
 }
 
-/** Apply basic V1 enhancement to cached warped scan (`POST .../enhance`, `API-09`). */
+/** Validate and persist manual corners (`PUT .../corners`, `API-10`). */
+export async function updateCorners(
+  sessionId: string,
+  imageId: string,
+  corners: CornerPoint[],
+  signal?: AbortSignal,
+): Promise<CornersUpdateResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const encodedImageId = encodePathId(imageId, 'Image ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/images/${encodedImageId}/corners`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ corners }),
+      signal,
+      timeoutMs: SCAN_TIMEOUT_MS,
+    },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (
+    !parsed.ok ||
+    !isPlainObject(parsed.data) ||
+    !Array.isArray(parsed.data.corners) ||
+    typeof parsed.data.is_valid !== 'boolean'
+  ) {
+    throw new ApiClientError({
+      message: 'Backend corners update response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data as unknown as CornersUpdateResponse
+}
+
+/** Apply enhancement to cached warped scan (`POST .../enhance`, `API-09`). */
 export async function enhanceDocument(
   sessionId: string,
   imageId: string,

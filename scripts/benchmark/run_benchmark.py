@@ -25,6 +25,7 @@ from evaluation.benchmarks import (
     validate_licensing_evidence_file,
 )
 from evaluation.contracts import (
+    ContractValidationError,
     DetectionPrediction,
     DocumentQuad,
     ErrorCategory,
@@ -44,8 +45,18 @@ class _SyntheticDryRunProvider(PredictionProvider):
     """Deterministic stub provider used strictly for synthetic CLI dry-run verification."""
 
     _QUAD_MAP = {
-        "midv500:01_syn_id:CA/CA01_01": ((10.0, 20.0), (90.0, 20.0), (90.0, 180.0), (10.0, 180.0)),
-        "midv500:01_syn_id:CS/CS01_01": ((-15.0, 20.0), (90.0, 20.0), (90.0, 180.0), (-10.0, 180.0)),
+        "midv500:01_syn_id:CA/CA01_01": (
+            (10.0, 20.0),
+            (90.0, 20.0),
+            (90.0, 180.0),
+            (10.0, 180.0),
+        ),
+        "midv500:01_syn_id:CS/CS01_01": (
+            (-15.0, 20.0),
+            (90.0, 20.0),
+            (90.0, 180.0),
+            (-10.0, 180.0),
+        ),
         "men_001": ((10.0, 10.0), (90.0, 10.0), (90.0, 70.0), (10.0, 70.0)),
         "men_002": ((60.0, 10.0), (60.0, 90.0), (20.0, 90.0), (20.0, 10.0)),
     }
@@ -60,7 +71,9 @@ class _SyntheticDryRunProvider(PredictionProvider):
 
     def predict(self, sample: EvaluationSample) -> DetectionPrediction:
         if sample.sample_id not in self._QUAD_MAP:
-            return DetectionPrediction(sample_id=sample.sample_id, pipeline_id=self.pipeline_id, detected=False)
+            return DetectionPrediction(
+                sample_id=sample.sample_id, pipeline_id=self.pipeline_id, detected=False
+            )
         return DetectionPrediction(
             sample_id=sample.sample_id,
             pipeline_id=self.pipeline_id,
@@ -70,7 +83,9 @@ class _SyntheticDryRunProvider(PredictionProvider):
         )
 
 
-def _emit_error(code: str, message: str, category: ErrorCategory = ErrorCategory.CONFIGURATION) -> int:
+def _emit_error(
+    code: str, message: str, category: ErrorCategory = ErrorCategory.CONFIGURATION
+) -> int:
     err = EvaluationError(
         category=category,
         code=code,
@@ -81,19 +96,41 @@ def _emit_error(code: str, message: str, category: ErrorCategory = ErrorCategory
     return 2
 
 
+def _parse_non_empty_path(raw: str) -> Path:
+    if not raw or not raw.strip():
+        raise argparse.ArgumentTypeError("Directory path must not be empty.")
+    if "\x00" in raw:
+        raise argparse.ArgumentTypeError("Directory path must not contain null bytes.")
+    return Path(raw)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Document Scanner App V2 — Evaluation Benchmark CLI")
+    parser = argparse.ArgumentParser(
+        description="Document Scanner App V2 — Evaluation Benchmark CLI"
+    )
     parser.add_argument(
         "--mode",
-        choices=("dry-run-synthetic", "real-dataset"),
+        choices=("dry-run-synthetic", "synthetic-stage-benchmark", "real-dataset"),
         required=True,
         help="Execution mode. Real-dataset execution is gated by D7 licensing clearance.",
     )
     parser.add_argument(
         "--output-dir",
-        type=Path,
+        type=_parse_non_empty_path,
         required=True,
-        help="Output directory for deterministic experiment JSON/CSV reports.",
+        help="Output directory for deterministic experiment JSON/CSV/MD reports.",
+    )
+    parser.add_argument(
+        "--benchmark-dir",
+        type=_parse_non_empty_path,
+        default=None,
+        help="Optional explicit stage benchmark output dir.",
+    )
+    parser.add_argument(
+        "--evaluation-dir",
+        type=_parse_non_empty_path,
+        default=None,
+        help="Optional explicit synthetic evaluation output dir.",
     )
     parser.add_argument(
         "--experiment-id",
@@ -105,6 +142,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=200,
         help="Cluster-aware bootstrap resample count.",
+    )
+    parser.add_argument(
+        "--warmup-runs",
+        type=int,
+        default=DEFAULT_WARMUP_RUNS,
+        help="Warm-up iterations before measured repetitions.",
+    )
+    parser.add_argument(
+        "--repetitions",
+        type=int,
+        default=DEFAULT_MEASUREMENT_REPETITIONS,
+        help="Measured repetitions per stage.",
     )
     parser.add_argument(
         "--seed",
@@ -131,7 +180,65 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
     if args.bootstrap_resamples < 1:
-        return _emit_error("INVALID_BOOTSTRAP_RESAMPLES", "--bootstrap-resamples must be >= 1.")
+        return _emit_error(
+            "INVALID_BOOTSTRAP_RESAMPLES", "--bootstrap-resamples must be >= 1."
+        )
+    if args.seed < 0:
+        return _emit_error("INVALID_SEED", "--seed must be >= 0.")
+    if args.warmup_runs < DEFAULT_WARMUP_RUNS:
+        return _emit_error(
+            "INVALID_WARMUP_RUNS",
+            f"--warmup-runs must be >= {DEFAULT_WARMUP_RUNS}.",
+        )
+    if args.repetitions < 1:
+        return _emit_error("INVALID_REPETITIONS", "--repetitions must be >= 1.")
+
+    if args.mode == "synthetic-stage-benchmark":
+        from scripts.benchmark.stage_benchmark import run_synthetic_stage_benchmark
+
+        bench_dir = args.benchmark_dir or (args.output_dir / "benchmarks")
+        eval_dir = args.evaluation_dir or (args.output_dir / "evaluation")
+        exp_id = (
+            "phase7_stage4_synthetic_001"
+            if args.experiment_id == "dryrun_synthetic_001"
+            else args.experiment_id
+        )
+        try:
+            artifacts = run_synthetic_stage_benchmark(
+                benchmark_dir=bench_dir,
+                evaluation_dir=eval_dir,
+                experiment_id=exp_id,
+                warmup_runs=args.warmup_runs,
+                repetitions=args.repetitions,
+                seed=args.seed,
+                bootstrap_resamples=args.bootstrap_resamples,
+            )
+        except (
+            ValueError,
+            TypeError,
+            OSError,
+            RuntimeError,
+            AssertionError,
+            ContractValidationError,
+        ) as exc:
+            return _emit_error(
+                "SYNTHETIC_BENCHMARK_FAILED", f"{type(exc).__name__}: {exc}"
+            )
+        print(
+            json.dumps(
+                {
+                    "status": "ok",
+                    "mode": args.mode,
+                    "experiment_id": exp_id,
+                    "synthetic_only": True,
+                    "detector_is_provisional": True,
+                    "real_dataset_authorized": False,
+                    "artifacts": artifacts,
+                },
+                indent=2,
+            )
+        )
+        return 0
 
     if args.mode == "real-dataset":
         if args.licensing_evidence is None:
@@ -195,7 +302,10 @@ def main(argv: list[str] | None = None) -> int:
     men_ledger = men_root / "ledger.json"
 
     if not midv_root.is_dir() or not men_ledger.is_file():
-        return _emit_error("MISSING_SYNTHETIC_FIXTURES", f"Synthetic fixtures not found under {fx_root}.")
+        return _emit_error(
+            "MISSING_SYNTHETIC_FIXTURES",
+            f"Synthetic fixtures not found under {fx_root}.",
+        )
 
     midv_records = Midv500Adapter(midv_root).load_records()
     men_records = MendeleyAdapter(men_root, men_ledger).load_records()
@@ -212,7 +322,10 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     all_records = list(midv_records) + list(men_records)
-    cluster_map = {r.sample.sample_id: (r.group_or_cluster_id or r.sample.sample_id) for r in all_records}
+    cluster_map = {
+        r.sample.sample_id: (r.group_or_cluster_id or r.sample.sample_id)
+        for r in all_records
+    }
     provider = _SyntheticDryRunProvider()
     run_out = run_evaluation_pipeline(
         all_records,
