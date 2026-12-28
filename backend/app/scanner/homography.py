@@ -212,8 +212,14 @@ def validate_rotation_deg(rotation_deg: float) -> float:
     return val
 
 
-def _apply_orthogonal_rotation(image: np.ndarray, ortho_deg: int) -> np.ndarray:
-    """Apply lossless 90-degree-multiple rotation (clockwise positive, F26/F52)."""
+def rotate_orthogonal(image: np.ndarray, ortho_deg: int) -> np.ndarray:
+    """Apply lossless 90-degree-multiple rotation (clockwise positive, F26/F52/F67)."""
+    if image is None or not isinstance(image, np.ndarray) or image.size == 0:
+        raise ValueError("Input image must be a non-empty NumPy array.")
+    if isinstance(ortho_deg, bool) or not isinstance(ortho_deg, int):
+        raise ValueError("ortho_deg must be an integer multiple of 90, not a boolean.")
+    if ortho_deg % 90 != 0:
+        raise ValueError(f"Expected multiple of 90 degrees, got {ortho_deg}.")
     norm = ortho_deg % 360
     if norm == 0:
         return image
@@ -221,9 +227,10 @@ def _apply_orthogonal_rotation(image: np.ndarray, ortho_deg: int) -> np.ndarray:
         return np.ascontiguousarray(cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE))
     if norm == 180:
         return np.ascontiguousarray(cv2.rotate(image, cv2.ROTATE_180))
-    if norm == 270:
-        return np.ascontiguousarray(cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE))
-    raise ValueError(f"Expected multiple of 90 degrees, got {ortho_deg}.")
+    return np.ascontiguousarray(cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE))
+
+
+_apply_orthogonal_rotation = rotate_orthogonal
 
 
 def _white_border_value(image: np.ndarray) -> int | tuple[int, ...]:

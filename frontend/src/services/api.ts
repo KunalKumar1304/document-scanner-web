@@ -1,7 +1,15 @@
 import type {
   ApiErrorEnvelope,
+  BatchCancelResponse,
+  BatchCreateRequest,
+  BatchCreateResponse,
+  BatchListResponse,
+  BatchRetryRequest,
+  BatchStatusResponse,
+  BatchUploadResponse,
   CapabilityState,
   CapabilityStatus,
+  ClassifyResponse,
   CornerPoint,
   CornersUpdateResponse,
   DetectResponse,
@@ -13,6 +21,14 @@ import type {
   ImageDeleteResponse,
   ImageUploadResponse,
   ImageVariant,
+  MultipageExportRequest,
+  MultipageExportResponse,
+  PageRotation,
+  PagesListResponse,
+  PagesUpdateRequest,
+  PagesUpdateResponse,
+  QualityAssessResponse,
+  QualityTarget,
   ReadinessCheckResult,
   ReadinessResponse,
   ScanRequest,
@@ -34,7 +50,9 @@ const API_V1_PREFIX = `${API_BASE_URL}/api/v1`
 
 export const DEFAULT_TIMEOUT_MS = 15_000
 export const UPLOAD_TIMEOUT_MS = 45_000
+export const BATCH_UPLOAD_TIMEOUT_MS = 125_000
 export const SCAN_TIMEOUT_MS = 45_000
+export const MULTI_EXPORT_TIMEOUT_MS = 130_000
 export const CSRF_COOKIE_NAME = 'scanner_csrf'
 export const CSRF_HEADER_NAME = 'X-CSRF-Token'
 export const REQUEST_ID_HEADER_NAME = 'X-Request-ID'
@@ -48,6 +66,7 @@ export interface ApiClientErrorOptions {
   status?: number | null
   correlationId?: string | null
   details?: Record<string, unknown> | null
+  retryAfterSeconds?: number | null
   isNetworkError?: boolean
   isTimeout?: boolean
   isAborted?: boolean
@@ -65,6 +84,7 @@ export class ApiClientError extends Error {
   readonly code: string
   readonly correlationId: string | null
   readonly details: Record<string, unknown> | null
+  readonly retryAfterSeconds: number | null
   readonly isNetworkError: boolean
   readonly isTimeout: boolean
   readonly isAborted: boolean
@@ -76,6 +96,7 @@ export class ApiClientError extends Error {
     this.code = options.code
     this.correlationId = options.correlationId ?? null
     this.details = options.details ?? null
+    this.retryAfterSeconds = options.retryAfterSeconds ?? null
     this.isNetworkError = options.isNetworkError ?? false
     this.isTimeout = options.isTimeout ?? false
     this.isAborted = options.isAborted ?? false
@@ -215,6 +236,27 @@ function extractCorrelationId(
   return fallbackId
 }
 
+/** Parse an HTTP Retry-After header value (seconds or HTTP-date) safely. */
+export function parseRetryAfterSeconds(headerValue: string | null): number | null {
+  if (!headerValue) {
+    return null
+  }
+  const trimmed = headerValue.trim()
+  if (!trimmed) {
+    return null
+  }
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const parsed = Number(trimmed)
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+  }
+  const targetMs = Date.parse(trimmed)
+  if (!Number.isFinite(targetMs)) {
+    return null
+  }
+  const deltaSec = (targetMs - Date.now()) / 1000
+  return deltaSec > 0 ? deltaSec : 0
+}
+
 function buildErrorFromResponse(
   response: Response,
   parsedBody: unknown,
@@ -238,6 +280,9 @@ function buildErrorFromResponse(
       ? detail.message
       : `Backend request failed (${response.status}).`
   const details = isPlainObject(detail?.details) ? detail.details : null
+  const retryAfterSeconds = parseRetryAfterSeconds(
+    response.headers.get('Retry-After'),
+  )
 
   return new ApiClientError({
     message,
@@ -245,6 +290,7 @@ function buildErrorFromResponse(
     status: response.status,
     correlationId,
     details,
+    retryAfterSeconds,
   })
 }
 
@@ -826,4 +872,507 @@ export function buildExportDownloadUrl(
   const encodedSessionId = encodePathId(sessionId, 'Session ID')
   const encodedExportId = encodePathId(exportId, 'Export ID')
   return `${API_V1_PREFIX}/sessions/${encodedSessionId}/exports/${encodedExportId}`
+}
+
+/* -------------------------------------------------------------------------
+ * Phase 8 Stage 4 Batch Upload, Batch Queue & Multi-Page API helpers
+ * (SRS v1.3 API-04b, API-05 thumbnail, API-15/16/17/15b, API-18)
+ * ------------------------------------------------------------------------- */
+
+/**
+ * Upload a chunk of images sequentially via `POST .../images/batch` (`API-04b`).
+ * Leaves `Content-Type` unset so the browser attaches the multipart boundary.
+ */
+export async function uploadImagesBatch(
+  sessionId: string,
+  files: readonly File[],
+  signal?: AbortSignal,
+): Promise<BatchUploadResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const formData = new FormData()
+  for (const file of files) {
+    formData.append('files', file)
+  }
+
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/images/batch`,
+    {
+      method: 'POST',
+      body: formData,
+      signal,
+      timeoutMs: BATCH_UPLOAD_TIMEOUT_MS,
+    },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (
+    !parsed.ok ||
+    !isPlainObject(parsed.data) ||
+    !Array.isArray(parsed.data.results) ||
+    typeof parsed.data.total !== 'number'
+  ) {
+    throw new ApiClientError({
+      message: 'Backend batch upload response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data as unknown as BatchUploadResponse
+}
+
+/** Build a lazy thumbnail URL with optional rotation & cache-busting revision (`API-05`). */
+export function buildThumbnailUrl(
+  sessionId: string,
+  imageId: string,
+  rot: PageRotation = 0,
+  rev = 0,
+): string {
+  const base = buildImageUrl(sessionId, imageId)
+  return `${base}?variant=thumbnail&rot=${encodeURIComponent(String(rot))}&rev=${encodeURIComponent(String(rev))}`
+}
+
+/** Submit a batch scan job (`POST .../batches`, `API-15`, `202 Accepted`). */
+export async function createBatch(
+  sessionId: string,
+  body: BatchCreateRequest,
+  signal?: AbortSignal,
+): Promise<BatchCreateResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/batches`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (
+    !parsed.ok ||
+    !isPlainObject(parsed.data) ||
+    typeof parsed.data.batch_id !== 'string' ||
+    typeof parsed.data.job_id !== 'string'
+  ) {
+    throw new ApiClientError({
+      message: 'Backend batch creation response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data as unknown as BatchCreateResponse
+}
+
+/** List batch summaries for a session (`GET .../batches`, `API-16`, `touch=False`). */
+export async function listBatches(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<BatchListResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/batches`,
+    { method: 'GET', signal },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (
+    !parsed.ok ||
+    !isPlainObject(parsed.data) ||
+    !Array.isArray(parsed.data.batches)
+  ) {
+    throw new ApiClientError({
+      message: 'Backend batch list response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data as unknown as BatchListResponse
+}
+
+/** Poll a single batch status snapshot (`GET .../batches/{bid}`, `API-16`, `touch=False`). */
+export async function getBatchStatus(
+  sessionId: string,
+  batchId: string,
+  signal?: AbortSignal,
+): Promise<BatchStatusResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const encodedBatchId = encodePathId(batchId, 'Batch ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/batches/${encodedBatchId}`,
+    { method: 'GET', signal },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (
+    !parsed.ok ||
+    !isPlainObject(parsed.data) ||
+    typeof parsed.data.batch_id !== 'string' ||
+    !Array.isArray(parsed.data.items) ||
+    !isPlainObject(parsed.data.progress)
+  ) {
+    throw new ApiClientError({
+      message: 'Backend batch status response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data as unknown as BatchStatusResponse
+}
+
+/** Cooperatively cancel a queued or running batch (`POST .../cancel`, `API-17`). */
+export async function cancelBatch(
+  sessionId: string,
+  batchId: string,
+  signal?: AbortSignal,
+): Promise<BatchCancelResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const encodedBatchId = encodePathId(batchId, 'Batch ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/batches/${encodedBatchId}/cancel`,
+    { method: 'POST', signal },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (
+    !parsed.ok ||
+    !isPlainObject(parsed.data) ||
+    typeof parsed.data.batch_id !== 'string' ||
+    typeof parsed.data.status !== 'string'
+  ) {
+    throw new ApiClientError({
+      message: 'Backend batch cancel response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data as unknown as BatchCancelResponse
+}
+
+/** Retry failed/cancelled items from a terminal batch (`POST .../retry`, `API-15b`, `202`). */
+export async function retryBatch(
+  sessionId: string,
+  batchId: string,
+  body?: BatchRetryRequest,
+  signal?: AbortSignal,
+): Promise<BatchCreateResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const encodedBatchId = encodePathId(batchId, 'Batch ID')
+  const hasBody = body !== undefined
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/batches/${encodedBatchId}/retry`,
+    {
+      method: 'POST',
+      headers: hasBody ? { 'Content-Type': 'application/json' } : undefined,
+      body: hasBody ? JSON.stringify(body) : undefined,
+      signal,
+    },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (
+    !parsed.ok ||
+    !isPlainObject(parsed.data) ||
+    typeof parsed.data.batch_id !== 'string' ||
+    typeof parsed.data.job_id !== 'string'
+  ) {
+    throw new ApiClientError({
+      message: 'Backend batch retry response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data as unknown as BatchCreateResponse
+}
+
+/** Retrieve ordered multi-page stack (`GET .../pages`, `API-18`). */
+export async function getPages(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<PagesListResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/pages`,
+    { method: 'GET', signal },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (
+    !parsed.ok ||
+    !isPlainObject(parsed.data) ||
+    !Array.isArray(parsed.data.pages)
+  ) {
+    throw new ApiClientError({
+      message: 'Backend pages list response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data as unknown as PagesListResponse
+}
+
+/** Apply an atomic page stack action (`PUT .../pages`, `API-18`). */
+export async function updatePages(
+  sessionId: string,
+  body: PagesUpdateRequest,
+  signal?: AbortSignal,
+): Promise<PagesUpdateResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/pages`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (
+    !parsed.ok ||
+    !isPlainObject(parsed.data) ||
+    !Array.isArray(parsed.data.pages)
+  ) {
+    throw new ApiClientError({
+      message: 'Backend pages update response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data as unknown as PagesUpdateResponse
+}
+
+function isMultipageExportResponse(
+  value: unknown,
+): value is MultipageExportResponse {
+  if (!isPlainObject(value)) {
+    return false
+  }
+  if (
+    typeof value.export_id !== 'string' ||
+    !value.export_id.trim() ||
+    typeof value.download_url !== 'string' ||
+    !value.download_url.trim() ||
+    typeof value.filename !== 'string' ||
+    !value.filename.trim() ||
+    (value.format !== 'pdf' && value.format !== 'zip') ||
+    typeof value.size_bytes !== 'number' ||
+    !Number.isInteger(value.size_bytes) ||
+    value.size_bytes < 1 ||
+    typeof value.page_count !== 'number' ||
+    !Number.isInteger(value.page_count) ||
+    value.page_count < 1 ||
+    !Array.isArray(value.skipped_items)
+  ) {
+    return false
+  }
+  for (const item of value.skipped_items) {
+    if (
+      !isPlainObject(item) ||
+      typeof item.image_id !== 'string' ||
+      !item.image_id.trim() ||
+      typeof item.reason_code !== 'string' ||
+      !item.reason_code.trim()
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Generate a multi-page PDF or bulk ZIP export (`POST .../export`, `API-19` Mode B).
+ * Uses `MULTI_EXPORT_TIMEOUT_MS` (130 s) to cover backend `export_timeout_seconds` (120 s)
+ * while leaving V1 Mode A `exportDocument()` unchanged.
+ */
+export async function exportMultipage(
+  sessionId: string,
+  body: MultipageExportRequest,
+  signal?: AbortSignal,
+): Promise<MultipageExportResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/export`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+      timeoutMs: MULTI_EXPORT_TIMEOUT_MS,
+    },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (!parsed.ok || !isMultipageExportResponse(parsed.data)) {
+    throw new ApiClientError({
+      message: 'Backend multi-page export response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data
+}
+
+/* -------------------------------------------------------------------------
+ * Phase 9 Stage 4 Quality Assessment (API-11) & Classification (API-12) helpers
+ * ------------------------------------------------------------------------- */
+
+export function isQualityAssessResponse(
+  value: unknown,
+): value is QualityAssessResponse {
+  if (!isPlainObject(value)) {
+    return false
+  }
+  return (
+    (value.target === 'original' || value.target === 'warped') &&
+    typeof value.width === 'number' &&
+    typeof value.height === 'number' &&
+    typeof value.tier === 'string' &&
+    typeof value.is_provisional === 'boolean' &&
+    typeof value.is_calibrated === 'boolean' &&
+    typeof value.calibration_status === 'string' &&
+    isPlainObject(value.sub_scores) &&
+    isPlainObject(value.blur) &&
+    isPlainObject(value.brightness) &&
+    isPlainObject(value.overexposure) &&
+    isPlainObject(value.contrast) &&
+    Array.isArray(value.recommendations) &&
+    Array.isArray(value.applied_caps)
+  )
+}
+
+/** Run read-only quality assessment (`POST .../quality`, SRS v1.3 `API-11`). */
+export async function assessImageQuality(
+  sessionId: string,
+  imageId: string,
+  target: QualityTarget = 'warped',
+  signal?: AbortSignal,
+): Promise<QualityAssessResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const encodedImageId = encodePathId(imageId, 'Image ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/images/${encodedImageId}/quality`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target }),
+      signal,
+      timeoutMs: SCAN_TIMEOUT_MS,
+    },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (!parsed.ok || !isQualityAssessResponse(parsed.data)) {
+    throw new ApiClientError({
+      message: 'Backend quality assessment response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data
+}
+
+export function isClassifyResponse(value: unknown): value is ClassifyResponse {
+  if (!isPlainObject(value)) {
+    return false
+  }
+  return (
+    typeof value.label === 'string' &&
+    typeof value.classification_score === 'number' &&
+    typeof value.confidence_estimate === 'number' &&
+    typeof value.margin === 'number' &&
+    typeof value.is_uncertain === 'boolean' &&
+    value.confidence_kind === 'heuristic_estimate' &&
+    (value.target === 'original' || value.target === 'warped') &&
+    typeof value.is_provisional === 'boolean' &&
+    typeof value.is_calibrated === 'boolean' &&
+    Array.isArray(value.top_k) &&
+    isPlainObject(value.all_scores)
+  )
+}
+
+/** Run read-only seven-class classification (`POST .../classify`, SRS v1.3 `API-12`). */
+export async function classifyDocumentImage(
+  sessionId: string,
+  imageId: string,
+  signal?: AbortSignal,
+): Promise<ClassifyResponse> {
+  const encodedSessionId = encodePathId(sessionId, 'Session ID')
+  const encodedImageId = encodePathId(imageId, 'Image ID')
+  const { response, parsed, requestId } = await executeRequest(
+    `${API_V1_PREFIX}/sessions/${encodedSessionId}/images/${encodedImageId}/classify`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+      signal,
+      timeoutMs: SCAN_TIMEOUT_MS,
+    },
+  )
+
+  if (!response.ok) {
+    throw buildErrorFromResponse(response, parsed.data, requestId)
+  }
+
+  if (!parsed.ok || !isClassifyResponse(parsed.data)) {
+    throw new ApiClientError({
+      message: 'Backend classification response was invalid.',
+      code: 'invalid_response',
+      status: response.status,
+      correlationId: extractCorrelationId(response, parsed.data, requestId),
+    })
+  }
+
+  return parsed.data
 }

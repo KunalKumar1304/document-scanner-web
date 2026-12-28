@@ -177,6 +177,27 @@ class Settings(BaseSettings):
     job_retention_seconds: int = Field(default=1800, ge=10, le=86400)
     job_reaper_interval_seconds: float = Field(default=60.0, gt=0.0, le=3600.0)
 
+    # Phase 8 batch, multi-page, thumbnail & export bounds (SRS v1.3, D1/D4/D8)
+    max_batch_upload_files: int = Field(default=20, ge=1, le=100)
+    max_batch_upload_total_bytes: int = Field(
+        default=150 * 1024 * 1024, ge=1 * 1024 * 1024, le=500 * 1024 * 1024
+    )
+    batch_multipart_overhead_bytes: int = Field(
+        default=2 * 1024 * 1024, ge=256 * 1024, le=16 * 1024 * 1024
+    )
+    batch_upload_timeout_seconds: float = Field(default=120.0, ge=30.0, le=600.0)
+    max_session_images: int = Field(default=150, ge=1, le=500)
+    max_batch_items: int = Field(default=100, ge=1, le=200)
+    max_pages_per_document: int = Field(default=100, ge=1, le=200)
+    max_active_batches_per_session: int = Field(default=2, ge=1, le=10)
+    batch_job_timeout_seconds: float = Field(default=600.0, ge=30.0, le=3600.0)
+    thumbnail_max_dim: int = Field(default=320, ge=128, le=640)
+    thumbnail_jpeg_quality: int = Field(default=78, ge=40, le=95)
+    max_export_bytes: int = Field(
+        default=250 * 1024 * 1024, ge=1 * 1024 * 1024, le=1024 * 1024 * 1024
+    )
+    export_timeout_seconds: float = Field(default=120.0, ge=30.0, le=600.0)
+
     # Observability (SEC-11)
     log_level: str = "INFO"
 

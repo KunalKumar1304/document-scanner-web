@@ -1,10 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useInRouterContext, useNavigate, useSearchParams } from 'react-router'
+import { useOptionalMultiPage } from '../../contexts/MultiPageContext'
 import { useSession } from '../../contexts/SessionContext'
 import { useDocumentScanner } from '../../hooks/useDocumentScanner'
 import { useDocumentUpload } from '../../hooks/useDocumentUpload'
-import { buildVariantImageUrl } from '../../services/api'
-import type { CornerPoint } from '../../types/api'
+import { buildImageUrl, buildVariantImageUrl } from '../../services/api'
+import type { CornerPoint, UploadedDocumentImage } from '../../types/api'
 import { buildInsetCorners, normalizeRotationDeg } from '../../utils/geometry'
+import ClassificationPanel from '../classification/ClassificationPanel'
+import QualityAssessmentPanel from '../quality/QualityAssessmentPanel'
 import DropZone from '../upload/DropZone'
 import Alert from '../ui/Alert'
 import Button from '../ui/Button'
@@ -70,14 +74,21 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 interface ScannerWorkspaceContentProps {
   onStartNewSession: () => void
+  batchImageId?: string | null
+  fromBatch?: boolean
+  onNavigateBatchImage?: (imageId: string) => void
 }
 
 function ScannerWorkspaceContent({
   onStartNewSession,
+  batchImageId = null,
+  fromBatch = false,
+  onNavigateBatchImage,
 }: ScannerWorkspaceContentProps) {
   const session = useSession()
+  const multiPage = useOptionalMultiPage()
   const {
-    activeImage,
+    activeImage: uploadedActiveImage,
     localPreviewUrl,
     phase,
     error,
@@ -90,7 +101,135 @@ function ScannerWorkspaceContent({
     handlePreviewLoadError,
   } = useDocumentUpload()
 
+  const isBatchEditMode = Boolean(fromBatch && batchImageId)
+  const batchPages = useMemo(
+    () => multiPage?.pages ?? [],
+    [multiPage?.pages],
+  )
+  const batchPageIndex = useMemo(() => {
+    if (!isBatchEditMode || !batchImageId) return -1
+    return batchPages.findIndex((p) => p.image_id === batchImageId)
+  }, [batchImageId, batchPages, isBatchEditMode])
+  const matchedBatchPage =
+    batchPageIndex >= 0 ? batchPages[batchPageIndex] : null
+
+  const matchedBatchItem = useMemo(() => {
+    if (!isBatchEditMode || !batchImageId || !multiPage) return null
+    for (const batch of multiPage.batches) {
+      const hit = batch.items.find((item) => item.image_id === batchImageId)
+      if (hit) return hit
+    }
+    return null
+  }, [batchImageId, isBatchEditMode, multiPage])
+
+  const fetchedBatchKeyRef = useRef<string | null>(null)
+  const hydratedCornersKeyRef = useRef<string | null>(null)
+  const refreshPagesFn = multiPage?.refreshPages
+  const refreshBatchesFn = multiPage?.refreshBatches
+
+  useEffect(() => {
+    if (
+      !isBatchEditMode ||
+      !batchImageId ||
+      !session.sessionId ||
+      matchedBatchPage ||
+      matchedBatchItem
+    ) {
+      return
+    }
+    const key = `${session.sessionId}:${batchImageId}`
+    if (fetchedBatchKeyRef.current === key) {
+      return
+    }
+    fetchedBatchKeyRef.current = key
+    void refreshPagesFn?.()
+    void refreshBatchesFn?.()
+  }, [
+    batchImageId,
+    isBatchEditMode,
+    matchedBatchItem,
+    matchedBatchPage,
+    refreshBatchesFn,
+    refreshPagesFn,
+    session.sessionId,
+  ])
+
+  const batchEditImage = useMemo<UploadedDocumentImage | null>(() => {
+    if (!isBatchEditMode || !batchImageId || !session.sessionId) {
+      return null
+    }
+    if (matchedBatchPage) {
+      const rev = matchedBatchPage.state_revision
+      return {
+        imageId: matchedBatchPage.image_id,
+        sessionId: session.sessionId,
+        width: matchedBatchPage.width,
+        height: matchedBatchPage.height,
+        format: 'IMAGE',
+        previewUrl: `${buildImageUrl(session.sessionId, matchedBatchPage.image_id)}?rev=${rev}`,
+        fileName: `Page ${batchPageIndex + 1}`,
+        sizeBytes: 0,
+        uploadedAt: matchedBatchPage.created_at,
+      }
+    }
+    if (matchedBatchItem) {
+      return {
+        imageId: matchedBatchItem.image_id,
+        sessionId: session.sessionId,
+        width: 1000,
+        height: 1000,
+        format: 'IMAGE',
+        previewUrl: buildImageUrl(session.sessionId, matchedBatchItem.image_id),
+        fileName: `Batch item ${matchedBatchItem.order_index + 1}`,
+        sizeBytes: 0,
+        uploadedAt: matchedBatchItem.started_at ?? '',
+      }
+    }
+    return null
+  }, [
+    batchImageId,
+    batchPageIndex,
+    isBatchEditMode,
+    matchedBatchItem,
+    matchedBatchPage,
+    session.sessionId,
+  ])
+
+  const activeImage = isBatchEditMode ? batchEditImage : uploadedActiveImage
+  const isBatchItemLocked = Boolean(
+    isBatchEditMode && matchedBatchPage?.active_batch_id,
+  )
+  const batchItemMissing =
+    isBatchEditMode &&
+    session.status === 'active' &&
+    !multiPage?.isLoadingPages &&
+    !matchedBatchPage &&
+    !matchedBatchItem
+
   const scanner = useDocumentScanner(activeImage)
+
+  // Hydrate saved corners when opening an individual page from Batch/Pages (F61).
+  useEffect(() => {
+    if (!isBatchEditMode || !matchedBatchPage) {
+      return
+    }
+    const hydrateKey = `${matchedBatchPage.image_id}:${matchedBatchPage.state_revision}`
+    if (hydratedCornersKeyRef.current === hydrateKey) {
+      return
+    }
+    hydratedCornersKeyRef.current = hydrateKey
+    const saved =
+      matchedBatchPage.manual_corners ?? matchedBatchPage.auto_detected_corners
+    if (saved && saved.length === 4) {
+      scanner.setManualCorners(saved, false)
+    }
+  }, [isBatchEditMode, matchedBatchPage, scanner])
+
+  const handleBatchRefreshAfterEdit = () => {
+    if (isBatchEditMode) {
+      void refreshPagesFn?.()
+    }
+  }
 
   const [isAdjusting, setIsAdjusting] = useState(false)
   const [activeCornerIndex, setActiveCornerIndex] = useState(0)
@@ -194,6 +333,41 @@ function ScannerWorkspaceContent({
       if (isEditableTarget(event.target)) {
         return
       }
+      const dialogOpen =
+        shortcutGuideOpen ||
+        (typeof document !== 'undefined' &&
+          document.querySelector('[role="dialog"]') !== null)
+
+      // F89 multi-page Previous/Next navigation (active only in batch edit mode with >1 page).
+      if (
+        isBatchEditMode &&
+        !dialogOpen &&
+        batchPages.length > 1 &&
+        batchPageIndex >= 0 &&
+        onNavigateBatchImage
+      ) {
+        const isPrevPage =
+          (event.key === '[' && !event.ctrlKey && !event.metaKey) ||
+          (event.altKey && event.key === 'ArrowLeft')
+        const isNextPage =
+          (event.key === ']' && !event.ctrlKey && !event.metaKey) ||
+          (event.altKey && event.key === 'ArrowRight')
+        if (isPrevPage) {
+          event.preventDefault()
+          if (batchPageIndex > 0) {
+            onNavigateBatchImage(batchPages[batchPageIndex - 1].image_id)
+          }
+          return
+        }
+        if (isNextPage) {
+          event.preventDefault()
+          if (batchPageIndex < batchPages.length - 1) {
+            onNavigateBatchImage(batchPages[batchPageIndex + 1].image_id)
+          }
+          return
+        }
+      }
+
       if (event.key === '?') {
         event.preventDefault()
         setShortcutGuideOpen((prev) => !prev)
@@ -218,11 +392,15 @@ function ScannerWorkspaceContent({
             if (ok) {
               setIsAdjusting(false)
               setDragLoupePoint(null)
-              void scanner.runScan()
+              void scanner.runScan().then((scanRes) => {
+                if (scanRes && isBatchEditMode) void refreshPagesFn?.()
+              })
             }
           })
         } else {
-          void scanner.runScan()
+          void scanner.runScan().then((scanRes) => {
+            if (scanRes && isBatchEditMode) void refreshPagesFn?.()
+          })
         }
         return
       }
@@ -259,7 +437,18 @@ function ScannerWorkspaceContent({
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [activeImage, effectiveCorners, isAdjusting, scanner, shortcutGuideOpen])
+  }, [
+    activeImage,
+    batchPageIndex,
+    batchPages,
+    effectiveCorners,
+    isAdjusting,
+    isBatchEditMode,
+    onNavigateBatchImage,
+    refreshPagesFn,
+    scanner,
+    shortcutGuideOpen,
+  ])
 
   const handleStartNewSession = () => {
     scanner.reset()
@@ -272,6 +461,69 @@ function ScannerWorkspaceContent({
 
   return (
     <div className="space-y-6">
+      {isBatchEditMode && (
+        <nav
+          aria-label="Batch edit navigation"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 dark:border-blue-800 dark:bg-blue-950/40"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <Link
+              to="/batch"
+              className="inline-flex min-h-11 items-center rounded-lg border border-blue-300 bg-white px-3 text-sm font-medium text-blue-900 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-blue-700 dark:bg-slate-900 dark:text-blue-200 dark:hover:bg-slate-800"
+            >
+              Back to Batch / Pages
+            </Link>
+            {batchPageIndex >= 0 && (
+              <span className="text-sm font-semibold text-blue-950 dark:text-blue-100">
+                Page {batchPageIndex + 1} of {batchPages.length}
+              </span>
+            )}
+          </div>
+
+          {batchPages.length > 1 && batchPageIndex >= 0 && onNavigateBatchImage && (
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={batchPageIndex === 0}
+                onClick={() =>
+                  onNavigateBatchImage(batchPages[batchPageIndex - 1].image_id)
+                }
+              >
+                Previous page
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={batchPageIndex >= batchPages.length - 1}
+                onClick={() =>
+                  onNavigateBatchImage(batchPages[batchPageIndex + 1].image_id)
+                }
+              >
+                Next page
+              </Button>
+            </div>
+          )}
+        </nav>
+      )}
+
+      {isBatchItemLocked && (
+        <Alert
+          tone="warning"
+          title="Image locked by active batch (409)"
+          message="This page is currently being processed by a batch job. Edits will return HTTP 409 image_processing until the batch finishes or is cancelled."
+        />
+      )}
+
+      {batchItemMissing && (
+        <Alert
+          tone="error"
+          title="Page image not found"
+          message="The requested image could not be found in this session (it may have been removed or cleared)."
+          recoveryHint="Return to Batch / Pages to select another item."
+        />
+      )}
+
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-slate-100">
@@ -316,7 +568,7 @@ function ScannerWorkspaceContent({
             </Card>
           )}
 
-          {!activeImage && !isUploading && (
+          {!activeImage && !isUploading && !isBatchEditMode && (
             <DropZone
               onFileSelected={(file) => {
                 void upload(file)
@@ -535,7 +787,9 @@ function ScannerWorkspaceContent({
                 onScan={() => {
                   setIsAdjusting(false)
                   setDragLoupePoint(null)
-                  void scanner.runScan()
+                  void scanner.runScan().then((res) => {
+                    if (res) handleBatchRefreshAfterEdit()
+                  })
                 }}
                 onCancel={cancel}
                 hasScan={scanner.scan !== null}
@@ -544,9 +798,10 @@ function ScannerWorkspaceContent({
                 isReplacing={isReplacing}
                 isRemoving={isRemoving}
                 disabled={
-                  scanner.isBusy &&
-                  scanner.phase !== 'detecting' &&
-                  scanner.phase !== 'scanning'
+                  isBatchItemLocked ||
+                  (scanner.isBusy &&
+                    scanner.phase !== 'detecting' &&
+                    scanner.phase !== 'scanning')
                 }
               />
             </>
@@ -591,7 +846,9 @@ function ScannerWorkspaceContent({
               onCommit={() => {
                 void scanner.commitCorners().then((ok) => {
                   if (ok) {
-                    void scanner.runScan()
+                    void scanner.runScan().then((res) => {
+                      if (res) handleBatchRefreshAfterEdit()
+                    })
                   }
                 })
               }}
@@ -611,7 +868,9 @@ function ScannerWorkspaceContent({
               previewMode={scanner.previewMode}
               onPreviewModeChange={scanner.setPreviewMode}
               onApplyEnhancement={(req) => {
-                void scanner.applyEnhancement(req)
+                void scanner.applyEnhancement(req).then((res) => {
+                  if (res) handleBatchRefreshAfterEdit()
+                })
               }}
               onExport={(opts) => {
                 void scanner.runExport(opts)
@@ -632,8 +891,29 @@ function ScannerWorkspaceContent({
                 scanner.scheduleLivePreview({ aspectMode: mode })
               }}
               onApplyGeometry={() => {
-                void scanner.runScan()
+                void scanner.runScan().then((res) => {
+                  if (res) handleBatchRefreshAfterEdit()
+                })
               }}
+            />
+          )}
+
+          {activeImage && (
+            <QualityAssessmentPanel
+              key={`quality-${activeImage.sessionId}-${activeImage.imageId}`}
+              sessionId={activeImage.sessionId}
+              imageId={activeImage.imageId}
+              hasScan={scanner.scan !== null}
+              disabled={isBusy}
+            />
+          )}
+
+          {activeImage && (
+            <ClassificationPanel
+              key={`classify-${activeImage.sessionId}-${activeImage.imageId}`}
+              sessionId={activeImage.sessionId}
+              imageId={activeImage.imageId}
+              disabled={isBusy}
             />
           )}
 
@@ -730,13 +1010,48 @@ function ScannerWorkspaceContent({
   )
 }
 
+function ScannerWorkspaceRouterAdapter({
+  onStartNewSession,
+  workspaceGeneration,
+}: {
+  onStartNewSession: () => void
+  workspaceGeneration: number
+}) {
+  const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
+  const batchImageId = searchParams.get('imageId')
+  const fromBatch = searchParams.get('from') === 'batch'
+
+  return (
+    <ScannerWorkspaceContent
+      key={`${workspaceGeneration}:${fromBatch ? (batchImageId ?? '') : 'single'}`}
+      onStartNewSession={onStartNewSession}
+      batchImageId={batchImageId}
+      fromBatch={fromBatch}
+      onNavigateBatchImage={(nextId) => {
+        void navigate(`/?imageId=${encodeURIComponent(nextId)}&from=batch`)
+      }}
+    />
+  )
+}
+
 export default function ScannerWorkspace() {
   const session = useSession()
+  const inRouter = useInRouterContext()
   const [workspaceGeneration, setWorkspaceGeneration] = useState(0)
 
   const handleStartNewSession = () => {
     void session.resetSession()
     setWorkspaceGeneration((prev) => prev + 1)
+  }
+
+  if (inRouter) {
+    return (
+      <ScannerWorkspaceRouterAdapter
+        onStartNewSession={handleStartNewSession}
+        workspaceGeneration={workspaceGeneration}
+      />
+    )
   }
 
   return (

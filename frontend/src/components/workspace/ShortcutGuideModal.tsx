@@ -14,6 +14,8 @@ const SHORTCUTS = [
   { key: 'X', action: 'Reset corners to auto boundary' },
   { key: 'Ctrl/Cmd + Enter', action: 'Apply changes (save corners / scan)' },
   { key: 'Arrow keys (handle focused)', action: 'Nudge corner 1 px (Shift: 5 px)' },
+  { key: '[ / Alt + ←', action: 'Previous page (multi-page edit)' },
+  { key: '] / Alt + →', action: 'Next page (multi-page edit)' },
   { key: '?', action: 'Toggle this shortcut guide' },
   { key: 'Esc', action: 'Close dialog' },
 ] as const

@@ -77,7 +77,7 @@ export default function Header({
             </span>
           </Link>
 
-          <nav aria-label="Primary navigation" className="hidden sm:flex">
+          <nav aria-label="Primary navigation" className="hidden gap-1 sm:flex">
             <NavLink
               to="/"
               end
@@ -92,6 +92,20 @@ export default function Header({
               }
             >
               Single Scan
+            </NavLink>
+            <NavLink
+              to="/batch"
+              className={({ isActive }) =>
+                cn(
+                  'inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-medium transition-colors',
+                  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:focus-visible:outline-blue-400',
+                  isActive
+                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100',
+                )
+              }
+            >
+              Batch &amp; Multi-Page
             </NavLink>
           </nav>
         </div>
@@ -133,7 +147,7 @@ export default function Header({
 
       <nav
         aria-label="Mobile navigation"
-        className="border-t border-slate-100 px-4 py-1 sm:hidden dark:border-slate-800"
+        className="flex flex-wrap gap-1 border-t border-slate-100 px-4 py-1 sm:hidden dark:border-slate-800"
       >
         <NavLink
           to="/"
@@ -149,6 +163,20 @@ export default function Header({
           }
         >
           Single Scan
+        </NavLink>
+        <NavLink
+          to="/batch"
+          className={({ isActive }) =>
+            cn(
+              'inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-medium transition-colors',
+              'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:focus-visible:outline-blue-400',
+              isActive
+                ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100',
+            )
+          }
+        >
+          Batch &amp; Multi-Page
         </NavLink>
       </nav>
     </header>

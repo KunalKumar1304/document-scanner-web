@@ -12,9 +12,35 @@ from PIL import Image
 
 ExportFormat = Literal["jpeg", "png", "pdf"]
 PdfPageSize = Literal["auto", "a4", "letter"]
+ExtendedPdfPageSize = Literal["original", "auto", "a4", "letter", "id_card"]
+FitMode = Literal["contain", "cover", "stretch"]
+QualityTier = Literal["compact", "balanced", "archival"]
+PdfCompression = Literal["jpeg", "flate"]
+ZipItemFormat = Literal["jpeg", "png", "pdf"]
 
 VALID_EXPORT_FORMATS: frozenset[str] = frozenset({"jpeg", "png", "pdf"})
 VALID_PDF_PAGE_SIZES: frozenset[str] = frozenset({"auto", "a4", "letter"})
+VALID_EXTENDED_PDF_PAGE_SIZES: frozenset[str] = frozenset(
+    {"original", "auto", "a4", "letter", "id_card"}
+)
+VALID_FIT_MODES: frozenset[str] = frozenset({"contain", "cover", "stretch"})
+VALID_PDF_DPIS: frozenset[int] = frozenset({150, 200, 300})
+VALID_QUALITY_TIERS: dict[str, int] = {
+    "compact": 60,
+    "balanced": 82,
+    "archival": 95,
+}
+PAPER_SIZE_INCHES: dict[str, tuple[float, float]] = {
+    "a4": (8.27, 11.69),
+    "letter": (8.5, 11.0),
+    "id_card": (3.370, 2.125),
+}
+_KNOWN_EXTENSIONS: tuple[str, ...] = (".jpg", ".jpeg", ".png", ".pdf", ".zip")
+_NAMING_TOKEN_RE = re.compile(r"\{([^{}]*)\}")
+_ALLOWED_NAMING_TOKENS: frozenset[str] = frozenset(
+    {"prefix", "date", "index", "index:03d"}
+)
+_SAFE_LITERAL_RE = re.compile(r"^[A-Za-z0-9._ -]*$")
 
 _WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset(
     {
@@ -53,23 +79,36 @@ class ExportArtifact:
     size_bytes: int
 
 
-def sanitize_export_filename(raw_name: str | None, fmt: ExportFormat) -> str:
-    """Sanitize optional user filename and append the canonical extension (F80).
+@dataclass(frozen=True)
+class ExportGeometry:
+    """Resolved PDF page MediaBox, raster pixel box, placement, and effective DPI."""
 
-    Neutralizes path separators, traversal sequences, null/control characters,
-    quotes/CRLF header injection characters, and Windows reserved device names.
-    """
-    ext, _ = _FORMAT_META[fmt]
-    default_stem = "scanned_document"
+    page_w_pt: float
+    page_h_pt: float
+    embedded_w_px: int
+    embedded_h_px: int
+    draw_w_pt: float
+    draw_h_pt: float
+    offset_x_pt: float
+    offset_y_pt: float
+    clip_to_page: bool
+    eff_dpi_x: float
+    eff_dpi_y: float
+
+
+def sanitize_export_stem(
+    raw_name: str | None, *, default_stem: str = "scanned_document"
+) -> str:
+    """Sanitize a filename stem (stripping paths, CRLF, reserved names & .zip)."""
     if not raw_name:
-        return f"{default_stem}{ext}"
+        return default_stem
 
     # Strip directory components from both POSIX and Windows style paths.
     name = raw_name.replace("\\", "/").split("/")[-1]
     # Remove control chars (including CR/LF/NUL) and unsafe characters.
     name = re.sub(r"[\x00-\x1f\x7f<>:\"|?*]+", "", name).strip()
-    # Remove any trailing extension to avoid double/mismatched extensions.
-    for known_ext in (".jpg", ".jpeg", ".png", ".pdf"):
+    # Remove any trailing known extension to avoid double/mismatched extensions.
+    for known_ext in _KNOWN_EXTENSIONS:
         if name.lower().endswith(known_ext):
             name = name[: -len(known_ext)]
             break
@@ -78,10 +117,213 @@ def sanitize_export_filename(raw_name: str | None, fmt: ExportFormat) -> str:
     name = re.sub(r"[^A-Za-z0-9._ -]+", "_", name)
     name = re.sub(r"[. ]+$", "", name).lstrip(". ")
     name = re.sub(r"\s+", "_", name).strip("_")
-    if not name or name.upper() in _WINDOWS_RESERVED_NAMES:
+    name = name.replace("..", "_")
+    base_name = name.split(".", 1)[0].rstrip(" ").upper()
+    if not name or base_name in _WINDOWS_RESERVED_NAMES:
         name = default_stem
-    name = name[:80]
-    return f"{name}{ext}"
+    return name[:80]
+
+
+def sanitize_export_filename(raw_name: str | None, fmt: ExportFormat) -> str:
+    """Sanitize optional user filename and append the canonical extension (F80).
+
+    Neutralizes path separators, traversal sequences, null/control characters,
+    quotes/CRLF header injection characters, trailing .zip/.pdf/.png/.jpg, and
+    Windows reserved device names.
+    """
+    ext, _ = _FORMAT_META[fmt]
+    return f"{sanitize_export_stem(raw_name)}{ext}"
+
+
+def resolve_quality_tier(
+    quality: int | None,
+    quality_tier: QualityTier | None,
+    *,
+    default: int = 82,
+) -> int:
+    """Resolve effective JPEG quality from explicit value or named tier (F76)."""
+    if quality is not None:
+        if isinstance(quality, bool) or not isinstance(quality, int):
+            raise ValueError("quality must be an integer, not a boolean.")
+        if not (10 <= quality <= 100):
+            raise ValueError("quality must be between 10 and 100.")
+        return quality
+    if quality_tier is not None:
+        if quality_tier not in VALID_QUALITY_TIERS:
+            raise ValueError(f"Unsupported quality_tier: {quality_tier!r}")
+        return VALID_QUALITY_TIERS[quality_tier]
+    return default
+
+
+def validate_naming_pattern(pattern: str | None) -> str:
+    """Validate an export naming pattern strictly against allowlisted tokens."""
+    if pattern is None:
+        return "{index:03d}_{prefix}"
+    if not isinstance(pattern, str) or not pattern or len(pattern) > 80:
+        raise ValueError("naming_pattern must be a non-empty string (<= 80 chars).")
+    if (
+        "/" in pattern
+        or "\\" in pattern
+        or ".." in pattern
+        or "\x00" in pattern
+        or "\r" in pattern
+        or "\n" in pattern
+    ):
+        raise ValueError("naming_pattern contains forbidden path/control characters.")
+
+    pos = 0
+    for match in _NAMING_TOKEN_RE.finditer(pattern):
+        literal = pattern[pos : match.start()]
+        if "{" in literal or "}" in literal or not _SAFE_LITERAL_RE.match(literal):
+            raise ValueError("naming_pattern contains disallowed literal characters.")
+        token = match.group(1)
+        if token not in _ALLOWED_NAMING_TOKENS:
+            raise ValueError(f"Disallowed naming_pattern token: {token!r}.")
+        pos = match.end()
+
+    tail = pattern[pos:]
+    if "{" in tail or "}" in tail or not _SAFE_LITERAL_RE.match(tail):
+        raise ValueError("naming_pattern contains disallowed literal characters.")
+    return pattern
+
+
+def render_naming_pattern(
+    pattern: str,
+    *,
+    prefix: str,
+    date_str: str,
+    index: int,
+) -> str:
+    """Render a validated allowlist naming pattern safely (never calls str.format)."""
+    safe_pattern = validate_naming_pattern(pattern)
+    safe_prefix = sanitize_export_stem(prefix)
+    safe_date = re.sub(r"[^0-9]", "", date_str)[:8] or "00000000"
+    replacements = {
+        "prefix": safe_prefix,
+        "date": safe_date,
+        "index": str(int(index)),
+        "index:03d": f"{int(index):03d}",
+    }
+    rendered = _NAMING_TOKEN_RE.sub(
+        lambda m: replacements[m.group(1)],
+        safe_pattern,
+    )
+    return sanitize_export_stem(rendered)
+
+
+def compute_export_dimensions(
+    src_w: int,
+    src_h: int,
+    *,
+    page_size: ExtendedPdfPageSize = "original",
+    dpi: int = 150,
+    fit_mode: FitMode = "contain",
+) -> ExportGeometry:
+    """Compute PDF MediaBox, no-upscale raster box, placement & effective DPI (D8).
+
+    Distinguishes three separate concepts:
+    1. Raster resampling: ``embedded_w_px <= src_w`` and ``embedded_h_px <= src_h``
+       always (downscale only; never synthesize additional pixels).
+    2. PDF placement: scales the embedded raster within ``MediaBox`` per
+       ``contain``, ``cover`` (clipped via ``re W n``), or ``stretch``.
+    3. Effective DPI: ``embedded_px / (draw_pt / 72.0)`` along each axis.
+    """
+    if src_w < 1 or src_h < 1:
+        raise ValueError("Source image dimensions must be positive.")
+    if page_size not in VALID_EXTENDED_PDF_PAGE_SIZES:
+        raise ValueError(f"Unsupported page_size: {page_size!r}")
+    if isinstance(dpi, bool) or dpi not in VALID_PDF_DPIS:
+        raise ValueError(f"Unsupported dpi: {dpi!r} (allowed: 150, 200, 300).")
+    if fit_mode not in VALID_FIT_MODES:
+        raise ValueError(f"Unsupported fit_mode: {fit_mode!r}")
+
+    if page_size in ("auto", "original"):
+        page_w_pt = (float(src_w) / float(dpi)) * 72.0
+        page_h_pt = (float(src_h) / float(dpi)) * 72.0
+        return ExportGeometry(
+            page_w_pt=page_w_pt,
+            page_h_pt=page_h_pt,
+            embedded_w_px=src_w,
+            embedded_h_px=src_h,
+            draw_w_pt=page_w_pt,
+            draw_h_pt=page_h_pt,
+            offset_x_pt=0.0,
+            offset_y_pt=0.0,
+            clip_to_page=False,
+            eff_dpi_x=float(dpi),
+            eff_dpi_y=float(dpi),
+        )
+
+    pw, ph = PAPER_SIZE_INCHES[page_size]
+    short_in, long_in = (pw, ph) if pw <= ph else (ph, pw)
+    if src_w > src_h:
+        paper_w_in, paper_h_in = long_in, short_in
+    else:
+        paper_w_in, paper_h_in = short_in, long_in
+
+    page_w_pt = paper_w_in * 72.0
+    page_h_pt = paper_h_in * 72.0
+    box_w = max(1, int(round(paper_w_in * dpi)))
+    box_h = max(1, int(round(paper_h_in * dpi)))
+
+    # 1. Raster resampling: downscale only, never upscale.
+    if fit_mode == "contain":
+        rscale = min(float(box_w) / float(src_w), float(box_h) / float(src_h))
+        if rscale < 1.0:
+            emb_w = max(1, min(src_w, int(round(src_w * rscale))))
+            emb_h = max(1, min(src_h, int(round(src_h * rscale))))
+        else:
+            emb_w, emb_h = src_w, src_h
+    elif fit_mode == "cover":
+        rscale = max(float(box_w) / float(src_w), float(box_h) / float(src_h))
+        if rscale < 1.0:
+            emb_w = max(1, min(src_w, int(round(src_w * rscale))))
+            emb_h = max(1, min(src_h, int(round(src_h * rscale))))
+        else:
+            emb_w, emb_h = src_w, src_h
+    else:  # stretch
+        emb_w = min(src_w, box_w)
+        emb_h = min(src_h, box_h)
+
+    # 2. PDF physical placement rectangle within MediaBox.
+    if fit_mode == "contain":
+        pscale = min(page_w_pt / float(emb_w), page_h_pt / float(emb_h))
+        draw_w_pt = float(emb_w) * pscale
+        draw_h_pt = float(emb_h) * pscale
+        offset_x_pt = (page_w_pt - draw_w_pt) / 2.0
+        offset_y_pt = (page_h_pt - draw_h_pt) / 2.0
+        clip_to_page = False
+    elif fit_mode == "cover":
+        pscale = max(page_w_pt / float(emb_w), page_h_pt / float(emb_h))
+        draw_w_pt = float(emb_w) * pscale
+        draw_h_pt = float(emb_h) * pscale
+        offset_x_pt = (page_w_pt - draw_w_pt) / 2.0
+        offset_y_pt = (page_h_pt - draw_h_pt) / 2.0
+        clip_to_page = True
+    else:  # stretch
+        draw_w_pt = page_w_pt
+        draw_h_pt = page_h_pt
+        offset_x_pt = 0.0
+        offset_y_pt = 0.0
+        clip_to_page = False
+
+    # 3. Effective DPI based on embedded pixel count & physical placement size.
+    eff_dpi_x = float(emb_w) / (draw_w_pt / 72.0)
+    eff_dpi_y = float(emb_h) / (draw_h_pt / 72.0)
+
+    return ExportGeometry(
+        page_w_pt=page_w_pt,
+        page_h_pt=page_h_pt,
+        embedded_w_px=emb_w,
+        embedded_h_px=emb_h,
+        draw_w_pt=draw_w_pt,
+        draw_h_pt=draw_h_pt,
+        offset_x_pt=offset_x_pt,
+        offset_y_pt=offset_y_pt,
+        clip_to_page=clip_to_page,
+        eff_dpi_x=eff_dpi_x,
+        eff_dpi_y=eff_dpi_y,
+    )
 
 
 def _numpy_to_pil(image: np.ndarray, *, composite_alpha_white: bool) -> Image.Image:

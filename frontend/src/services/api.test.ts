@@ -5,6 +5,7 @@ import {
   createSession,
   deleteImage,
   deleteSession,
+  exportMultipage,
   generateRequestId,
   getHealth,
   getReadiness,
@@ -427,5 +428,51 @@ describe('services/api', () => {
       (err: unknown) =>
         err instanceof ApiClientError && err.correlationId === 'hdr-3',
     )
+  })
+
+  it('validates exportMultipage responses strictly and rejects malformed payloads (L-S5-02)', async () => {
+    const valid = {
+      export_id: 'exp-1',
+      download_url: '/api/v1/sessions/s1/exports/exp-1',
+      filename: 'bundle.pdf',
+      format: 'pdf',
+      size_bytes: 1024,
+      page_count: 2,
+      skipped_items: [{ image_id: 'img-skip', reason_code: 'scan_required' }],
+    }
+    const malformedCases: Array<Record<string, unknown>> = [
+      { ...valid, skipped_items: undefined },
+      { ...valid, skipped_items: 'not-an-array' },
+      { ...valid, page_count: undefined },
+      { ...valid, page_count: 0 },
+      { ...valid, page_count: 1.5 },
+      { ...valid, size_bytes: 0 },
+      { ...valid, format: 'jpeg' },
+      { ...valid, filename: '   ' },
+      { ...valid, skipped_items: [{ image_id: 'img-1' }] },
+      { ...valid, skipped_items: [{ image_id: '', reason_code: 'scan_required' }] },
+      { ...valid, skipped_items: [null] },
+    ]
+
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse(valid, { status: 201 }))
+    for (const payload of malformedCases) {
+      fetchMock.mockResolvedValueOnce(jsonResponse(payload, { status: 201 }))
+    }
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ok = await exportMultipage('s1', {
+      page_ids: ['p1', 'p2'],
+      format: 'pdf',
+    })
+    expect(ok).toEqual(valid)
+
+    for (let i = 0; i < malformedCases.length; i += 1) {
+      await expect(
+        exportMultipage('s1', { page_ids: ['p1'], format: 'pdf' }),
+      ).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof ApiClientError && err.code === 'invalid_response',
+      )
+    }
   })
 })
